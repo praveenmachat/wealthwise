@@ -16,10 +16,18 @@ export async function body(req){
  return result;
 }
 export function originCheck(req){const o=req.headers.get('origin');if(o&&o!==required('APP_URL'))throw error('Request origin does not match this app.',403);}
-export async function identify(req){
+export async function identify(req,{oauthClient,audience}={}){
  const authorization=req.headers.get('authorization');if(!authorization?.startsWith('Bearer '))throw error('Please sign in.',401);
  const r=await fetch(required('SUPABASE_URL')+'/auth/v1/user',{headers:{apikey:required('SUPABASE_PUBLISHABLE_KEY'),Authorization:authorization},signal:AbortSignal.timeout(10000)});
- if(!r.ok)throw error('Your session expired. Please sign in again.',401);const u=await r.json();if(!u.email_confirmed_at)throw error('Verify your email before using your account.',403);return u;
+ if(!r.ok)throw error('Your session expired. Please sign in again.',401);const u=await r.json();if(!u.email_confirmed_at)throw error('Verify your email before using your account.',403);let claims={};
+ try{claims=JSON.parse(Buffer.from(authorization.slice(7).split('.')[1],'base64url').toString());}catch{
+   if(oauthClient)throw error('Connect your WealthWise account again.',401);
+ }
+ if(oauthClient){
+   const audiences=Array.isArray(claims.aud)?claims.aud:[claims.aud];
+   if(claims.client_id!==oauthClient||claims.sub!==u.id||!audiences.includes(audience))throw error('Connect your WealthWise account again.',401);
+ }else if(claims.client_id){throw error('Use your WealthWise sign-in for this action.',403);}
+ return u;
 }
 export async function db(path,options={}){
  const r=await fetch(required('SUPABASE_URL')+'/rest/v1/'+path,{...options,headers:{apikey:required('SUPABASE_SERVICE_ROLE_KEY'),Authorization:'Bearer '+required('SUPABASE_SERVICE_ROLE_KEY'),'Content-Type':'application/json',Prefer:'return=representation',...options.headers},signal:AbortSignal.timeout(15000)});
