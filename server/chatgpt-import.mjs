@@ -5,10 +5,11 @@ import {error} from './core.mjs';
 
 const kinds=new Set(['balance','income','expense','transfer']);
 
-export function stageEmailImport(state, file, now){
+export function stageEmailImport(state, file, now, {receipt=false}={}){
  if(file?.version!==1||!Array.isArray(file.records)||file.records.length>100){
    throw error('Choose a WealthWise Gmail JSON file with up to 100 records.');
  }
+ const source=receipt?'ChatGPT receipt':'ChatGPT Gmail import';
  const data=structuredClone(state);
  const seen=new Set(data.proposals.map(proposal=>proposal.id));
  const today=localDate(now,state.settings.timezone);
@@ -16,7 +17,7 @@ export function stageEmailImport(state, file, now){
  for(const [index, record] of file.records.entries()){
    try{
      const {kind,sender,date,amount,currency,name,sourceId,accountId,reference}=record;
-     if(!kinds.has(kind)||typeof sender!=='string'||sender.length>254||!emailAddress.test(sender)
+     if(!kinds.has(kind)||(receipt?kind!=='expense':typeof sender!=='string'||sender.length>254||!emailAddress.test(sender))
          ||typeof sourceId!=='string'||!sourceId.trim()||sourceId.length>250
          ||typeof name!=='string'||!name.trim()||name.length>160
          ||typeof amount!=='string'||typeof date!=='string'||date>today
@@ -43,13 +44,13 @@ export function stageEmailImport(state, file, now){
          coverage:((prior.coverage||0)/100).toFixed(2)}}
        :{action:'transaction.save',data:{kind,name,amount,currency,date,reference}};
      const normalizedAmount=Number(amount).toFixed(2);
-     const key=JSON.stringify([sender.toLowerCase(),sourceId,kind,date,currency,normalizedAmount,prior?.id||reference||name]);
+     const key=JSON.stringify([receipt?'receipt':sender.toLowerCase(),sourceId,kind,date,currency,normalizedAmount,prior?.id||reference||name]);
      const id='chatgpt-'+createHash('sha256').update(key).digest('hex');
      if(seen.has(id))continue;
-     mutate(state,command,{id,now,source:'ChatGPT Gmail import'});
-     data.proposals.push({id,status:'pending',createdAt:now,source:'ChatGPT Gmail import',
-       title:prior?'Update '+prior.name:name,reason:'Verify these details against the original email.',
-       evidence:sender+' · '+date,command,...(prior?{before:prior}:{})});
+     mutate(state,command,{id,now,source});
+     data.proposals.push({id,status:'pending',createdAt:now,source,
+       title:prior?'Update '+prior.name:name,reason:receipt?'Verify these details against the receipt.':'Verify these details against the original email.',
+       evidence:receipt?date:sender+' · '+date,command,...(prior?{before:prior}:{})});
      seen.add(id);
      imported++;
    }catch(err){
