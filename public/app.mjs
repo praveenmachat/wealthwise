@@ -8,7 +8,44 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 const today=()=>new Date().toLocaleDateString('en-CA'),uid=()=>crypto.randomUUID();
 let authClient=null,fx=null;
 let state=emptyState(),revision=0,session=null,config={},mode='preview',page='home',assetFilter='all',chat=[],busy=false;
-try{session=JSON.parse(sessionStorage.getItem('ww-next-session'));}catch{}
+const sessionKey='ww-next-session';
+const rememberedKey='ww-next-remembered-session';
+const rememberDuration=30*24*60*60*1000;
+let rememberUntil=0,expiryTimer,refreshing;
+function rememberedSession(){
+ try{
+   const saved=JSON.parse(localStorage.getItem(rememberedKey));
+   if(saved?.until>Date.now()&&saved.session?.refresh_token)return saved;
+   if(saved)localStorage.removeItem(rememberedKey);
+ }catch{}
+ return null;
+}
+const remembered=rememberedSession();
+try{
+ session=JSON.parse(sessionStorage.getItem(sessionKey));
+ if(!session&&remembered){
+   session=remembered.session;
+   rememberUntil=remembered.until;
+   scheduleExpiry();
+ }
+}catch{}
+function scheduleExpiry(){
+ clearTimeout(expiryTimer);
+ if(rememberUntil)expiryTimer=setTimeout(checkExpiry,Math.max(0,Math.min(rememberUntil-Date.now(),2147483647)));
+}
+function checkExpiry(){
+ if(rememberUntil&&rememberUntil<=Date.now()){
+   clearSession();
+   notify('Your 30-day sign-in expired. Please sign in again.');
+ }else scheduleExpiry();
+}
+window.addEventListener('focus',checkExpiry);
+window.addEventListener('storage',event=>{
+ if(event.key!==rememberedKey||!rememberUntil)return;
+ const saved=rememberedSession();
+ if(!saved||saved.until!==rememberUntil||saved.session.user.id!==session?.user?.id)clearSession(false);
+ else session=saved.session;
+});
 const nav=[['home','◫','Overview'],['assets','◇','My portfolio'],['activity','↗','Activity'],['assistant','✦','Assistant'],['review','☑','Review inbox'],['settings','⚙','Connections']];
 const symbols={bank:'▤',fd:'◷',property:'⌂',metal:'◇',vehicle:'↗',stock:'⌁',fund:'◫',insurance:'♧',loan:'↙',card:'▱',other:'◌'};
 const fmt=(n,c=state.settings.currency)=>{
@@ -118,12 +155,67 @@ function render(){
  labelControls($('#main'));
 }
 async function api(path,body){
+ checkExpiry();
  const requestUser=session?.user?.id;
- if(session&&session.expires_at*1000<Date.now()+60000){const r=await authRequest('/token?grant_type=refresh_token',{refresh_token:session.refresh_token});if(requestUser!==session?.user?.id)throw new Error('Account changed. Please retry.');setSession(r);}
+ if(session&&session.expires_at*1000<Date.now()+60000)await refreshSession();
+ if(requestUser!==session?.user?.id)throw new Error('Account changed. Please retry.');
  const r=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...(session?{Authorization:'Bearer '+session.access_token}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});const j=await r.json();if(requestUser!==session?.user?.id)throw new Error('Account changed. Please retry in your current account.');if(!r.ok)throw new Error(j.error||'The request could not be completed.');return j;
 }
-function setSession(s){session=s;sessionStorage.setItem('ww-next-session',JSON.stringify(s));if(authClient&&s?.access_token&&s?.refresh_token)void authClient.auth.setSession({access_token:s.access_token,refresh_token:s.refresh_token});}
-async function authRequest(path,body){if(!config.supabaseUrl)throw new Error('Account service is not configured for this preview yet.');const r=await fetch(config.supabaseUrl+'/auth/v1'+path,{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.msg||j.message||j.error_description||'Account request failed.');return j;}
+function setSession(s,until=0){
+ if(until){
+   try{localStorage.setItem(rememberedKey,JSON.stringify({session:s,until}));}
+   catch{until=0;notify('This browser could only keep you signed in for this tab.');}
+ }
+ if(until)sessionStorage.removeItem(sessionKey);
+ else{
+   try{localStorage.removeItem(rememberedKey);}catch{}
+   sessionStorage.setItem(sessionKey,JSON.stringify(s));
+ }
+ session=s;
+ rememberUntil=until;
+ scheduleExpiry();
+ if(authClient&&s?.access_token&&s?.refresh_token)void authClient.auth.setSession({access_token:s.access_token,refresh_token:s.refresh_token});
+}
+function clearSession(removeRemembered=true){
+ session=null;
+ rememberUntil=0;
+ clearTimeout(expiryTimer);
+ sessionStorage.removeItem(sessionKey);
+ if(removeRemembered){try{localStorage.removeItem(rememberedKey);}catch{}}
+ if(authClient)void authClient.auth.signOut({scope:'local'}).catch(()=>{});
+ chat=[];
+ revision=0;
+ state=sampleState();
+ mode='preview';
+ $('#dialog').close();
+ render();
+}
+function refreshSession(){
+ if(refreshing)return refreshing;
+ const userId=session.user.id,until=rememberUntil;
+ const refresh=async()=>{
+   if(userId!==session?.user?.id||until!==rememberUntil)throw new Error('Account changed. Please retry.');
+   if(until){
+     const saved=rememberedSession();
+     if(saved?.until!==until||saved.session.user.id!==userId){clearSession(false);throw new Error('Please sign in again.');}
+     session=saved.session;
+   }
+   if(session.expires_at*1000>=Date.now()+60000)return;
+   const previous=session;
+   let next;
+   try{next=await authRequest('/token?grant_type=refresh_token',{refresh_token:previous.refresh_token});}
+   catch(err){
+     if(session===previous&&[400,401,403].includes(err.status))clearSession();
+     throw err;
+   }
+   if(session!==previous||until!==rememberUntil)throw new Error('Account changed. Please retry.');
+   if(until&&until<=Date.now()){checkExpiry();throw new Error('Please sign in again.');}
+   setSession(next,until);
+ };
+ refreshing=(until&&navigator.locks?navigator.locks.request(rememberedKey,refresh):refresh()).finally(()=>{refreshing=null;});
+ return refreshing;
+}
+async function authRequest(path,body){if(!config.supabaseUrl)throw new Error('Account service is not configured for this preview yet.');const r=await fetch(config.supabaseUrl+'/auth/v1'+path,{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify(body)});if(r.status===204)return null;const j=await r.json();if(!r.ok)throw Object.assign(new Error(j.msg||j.message||j.error_description||'Account request failed.'),{status:r.status});return j;}
 async function save(command){if(busy)throw new Error('Please wait for the current save.');busy=true;try{const requestId=uid();if(mode==='preview'){const meta={id:requestId,now:new Date().toISOString(),source:'preview'};state=command.action==='bank-sms.import'?saveBankEntry(state,command.data,meta):mutate(state,command,meta);}else{const r=await api('workspace',{command,revision,requestId});state=r.data;revision=r.revision;}render();notify(mode==='preview'?'Saved in this preview session only.':'Saved to your private account.');}finally{busy=false;}}
 function cardFields(a){
  const amounts=[['creditLimit','Credit limit'],['availableCredit','Available credit'],['availableCashLimit','Available cash limit'],['amountDue','Statement amount due'],['minimumPayment','Minimum payment']];
@@ -223,7 +315,7 @@ function bankSmsReview(draft,result){
  <button name="intent" value="entry" type="submit">Save transaction only</button></div></form>`);
 }
 function txForm(kind='expense',id){const t=state.transactions.find(t=>t.id===id);modal(`<h2>${t?'Edit entry':'A small moment, recorded.'}</h2><form class="form" id="tx-form" data-id="${id||''}"><label>Entry type</label><select name="kind">${options([['expense','Expense'],['income','Income'],['transfer','Transfer / card repayment']],t?.kind||kind)}</select><label>Description</label><input name="name" value="${esc(t?.name||'')}" placeholder="e.g. Groceries" required maxlength="160"><div class="two-col"><div><label>Amount</label><input name="amount" type="number" min=".01" step=".01" required value="${t?t.amount/100:''}"></div><div><label>Currency</label><select name="currency">${options(CURRENCIES,t?.currency||state.settings.currency)}</select></div></div><div class="two-col"><div><label>Date</label><input name="date" type="date" required value="${t?.date||today()}"></div><div><label>Category</label><input name="category" value="${esc(t?.category||'Other')}" list="categories"><datalist id="categories"><option>Food</option><option>Dining</option><option>Transport</option><option>Housing</option><option>Health</option><option>Salary</option><option>Shopping</option></datalist></div></div><label>Account (optional)</label><select name="accountId"><option value="">Not linked</option>${options(state.assets.filter(a=>!a.archived).map(a=>[a.id,a.name]),t?.accountId)}</select><label>Transaction reference (optional)</label><input name="reference" value="${esc(t?.reference||'')}"><p>This records a transaction. It does not replace a statement balance.</p><div class="actions"><button class="primary" type="submit">Save entry</button></div></form>`);}
-function accountForm(){modal(`<h2>${session?'Your account':'Your money. Your space.'}</h2>${session?`<p>${esc(session.user.email)}</p><button data-act="logout">Sign out</button>`:`<p class="sub">Create an account with your email. Verify it before accessing your private workspace.</p><form class="form" id="auth-form"><label>Email</label><input name="email" type="email" autocomplete="email" required><label>Password</label><input name="password" type="password" minlength="10" autocomplete="current-password" required><div class="auth-options">${authClient&&window.PublicKeyCredential?'<button type="button" class="primary" data-act="passkey-login">Sign in with passkey</button>':''}<button class="primary" name="intent" value="login">Sign in</button><button name="intent" value="signup">Create account</button><button type="button" data-act="reset">Forgot password?</button></div><p id="auth-message" role="status"></p></form>`}`);}
+function accountForm(){modal(`<h2>${session?'Your account':'Your money. Your space.'}</h2>${session?`<p>${esc(session.user.email)}</p><button data-act="logout">Sign out</button>`:`<p class="sub">Create an account with your email. Verify it before accessing your private workspace.</p><form class="form" id="auth-form"><label>Email</label><input name="email" type="email" autocomplete="email" required><label>Password</label><input name="password" type="password" minlength="10" autocomplete="current-password" required><label class="check"><input type="checkbox" name="remember">Keep me signed in for 30 days</label><div class="auth-options">${authClient&&window.PublicKeyCredential?'<button type="button" class="primary" data-act="passkey-login">Sign in with passkey</button>':''}<button class="primary" name="intent" value="login">Sign in</button><button name="intent" value="signup">Create account</button><button type="button" data-act="reset">Forgot password?</button></div><p id="auth-message" role="status"></p></form>`}`);}
 function receiptForm(){modal(`<h2>A bill. A clearer picture.</h2><p class="sub">Take a photo or choose an image. The assistant will extract a proposed expense for you to check. Images are sent to the AI provider only when you choose “Read bill”.</p><form class="form" id="receipt-form"><div class="upload-zone">▧<br><label for="bill">Photograph or upload your bill</label><input id="bill" name="bill" type="file" accept="image/jpeg,image/png,image/webp" capture="environment"><button type="button" data-paste-image>Paste image</button><p>Or press Ctrl+V / Command+V to paste a screenshot.</p></div><label>Anything to add?</label><textarea name="notes" placeholder="e.g. Paid from my everyday account"></textarea><div class="actions"><button class="primary" type="submit">Read bill ↗</button></div></form>`);}
 async function sendAssistant(text,image){if(mode==='preview')throw new Error('AI extraction needs a configured server. Use Add expense to try manual entry in the preview.');const r=await api('assistant',{message:text,image,requestId:uid()});chat.push({role:'assistant',text:r.reply});if(r.data){state=r.data;revision=r.revision;}render();}
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;try{
@@ -246,9 +338,9 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
   return;
  }
  if(b.dataset.prompt){$('#chat-form textarea').value=b.dataset.prompt;$('#chat-form textarea').focus();return;}
- const action=b.dataset.act;if(action==='passkey-login'){if(!authClient||!window.PublicKeyCredential)throw new Error('Passkey sign-in is not available in this browser.');const {data,error}=await authClient.auth.signInWithPasskey();if(error)throw error;if(!data?.session)throw new Error('Passkey sign-in did not return a session.');setSession(data.session);await loadCloud();$('#dialog').close();render();notify('Signed in with your passkey.');}if(action==='passkey-register'){if(!session||!authClient||!window.PublicKeyCredential)throw new Error('Sign in first and use a browser that supports passkeys.');const {error}=await authClient.auth.registerPasskey();if(error)throw error;notify('Passkey added on this device.');}if(action==='asset')assetForm();if(action==='asset-screenshot')assetScreenshotForm();if(action==='account-camera')$('#account-camera').click();if(action==='expense'||action==='income')txForm(action);if(action==='bank-sms')bankSmsForm();if(action==='sms-edit'&&bankSmsDraft)bankSmsDetails(bankSmsDraft);if(action==='receipt')receiptForm();if(action==='account')accountForm();
+ const action=b.dataset.act;if(action==='passkey-login'){if(!authClient||!window.PublicKeyCredential)throw new Error('Passkey sign-in is not available in this browser.');const {data,error}=await authClient.auth.signInWithPasskey();if(error)throw error;if(!data?.session)throw new Error('Passkey sign-in did not return a session.');setSession(data.session,$('#auth-form [name=remember]').checked?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();notify('Signed in with your passkey.');}if(action==='passkey-register'){if(!session||!authClient||!window.PublicKeyCredential)throw new Error('Sign in first and use a browser that supports passkeys.');const {error}=await authClient.auth.registerPasskey();if(error)throw error;notify('Passkey added on this device.');}if(action==='asset')assetForm();if(action==='asset-screenshot')assetScreenshotForm();if(action==='account-camera')$('#account-camera').click();if(action==='expense'||action==='income')txForm(action);if(action==='bank-sms')bankSmsForm();if(action==='sms-edit'&&bankSmsDraft)bankSmsDetails(bankSmsDraft);if(action==='receipt')receiptForm();if(action==='account')accountForm();
  if(action==='sip')modal(`<h2>Give your goal a rhythm.</h2><form class="form" id="sip-form"><label>Plan name</label><input name="name" required><label>Mutual fund</label><select name="assetId" required><option value="">Choose a fund</option>${options(state.assets.filter(a=>a.type==='fund'&&!a.archived).map(a=>[a.id,a.name]))}</select><label>Monthly contribution</label><input name="amount" type="number" min=".01" step=".01" required><label>Currency</label><select name="currency">${options(CURRENCIES,state.settings.currency)}</select><label>Debit day (1–28)</label><input name="day" type="number" min="1" max="28" required><div class="actions"><button class="primary">Save SIP plan</button></div></form>`);
- if(action==='logout'){if(mode!=='preview')await authRequest('/logout',{}).catch(()=>{});session=null;chat=[];sessionStorage.removeItem('ww-next-session');state=sampleState();mode='preview';$('#dialog').close();render();}
+ if(action==='logout'){clearSession();}
  if(action==='reset'){const email=$('#auth-form [name=email]');if(!email.reportValidity())return;await authRequest('/recover?redirect_to='+encodeURIComponent(location.origin+'/?recovery=1'),{email:email.value});$('#auth-message').textContent='Check your email for a reset link.';}
  if(action==='disconnect'){await api('gmail',{action:'disconnect'});config.gmailConnected=false;render();notify('Gmail disconnected.');}
  if(action==='rates'){await loadRates();}
@@ -301,7 +393,7 @@ document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target
  if(f.id==='settings-form'){data.autoSave=f.elements.autoSave.checked;data.gmailQuery=state.settings.gmailQuery;data.trustedSenders=state.settings.trustedSenders.join(', ');await save({action:'settings.save',data});}
  if(f.id==='chat-form'){chat.push({role:'user',text:data.message});await sendAssistant(data.message);}
  if(f.id==='receipt-form'){const image=await accountImageData(selectedImage(f));await sendAssistant(data.notes||'Read this bill and propose an expense.',image);$('#dialog').close();location.hash='review';}
- if(f.id==='auth-form'){const intent=button.value;const r=await authRequest(intent==='signup'?'/signup?redirect_to='+encodeURIComponent(location.origin):'/token?grant_type=password',{email:data.email,password:data.password});if(intent==='signup'&&!r.access_token){$('#auth-message').textContent='Check your email and verify your account, then sign in.';return;}setSession(r);await loadCloud();$('#dialog').close();render();}
+ if(f.id==='auth-form'){const intent=button.value;const r=await authRequest(intent==='signup'?'/signup?redirect_to='+encodeURIComponent(location.origin):'/token?grant_type=password',{email:data.email,password:data.password});if(intent==='signup'&&!r.access_token){$('#auth-message').textContent='Check your email and verify your account, then sign in.';return;}setSession(r,intent==='login'&&data.remember==='on'?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();}
  if(f.id==='password-form'){const r=await fetch(config.supabaseUrl+'/auth/v1/user',{method:'PUT',headers:{apikey:config.publishableKey,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({password:data.password})});if(!r.ok)throw new Error('Could not update password. Request a new reset link.');$('#dialog').close();notify('Password updated.');}
  }catch(err){notify(err.message);if(f.id==='asset-image-form')scanFeedback(err.message,true);}finally{if(button){button.disabled=false;if(f.id==='asset-image-form')button.textContent='Scan and review';}}});
 async function loadCloud(){const r=await api('workspace');state=r.data;revision=r.revision;config={...config,...r.connections};mode='cloud';}
@@ -311,10 +403,10 @@ let installEvent;window.addEventListener('beforeinstallprompt',e=>{e.preventDefa
 async function loadRates(){try{fx=await api('rates');render();}catch{notify('Exchange rates unavailable. INR totals will show after rates load.');}}
 async function boot(){
  try{const r=await fetch('/api/config');if(!r.ok)throw new Error('Configuration unavailable');config=await r.json();}catch{config={};}
- if(config.supabaseUrl&&config.publishableKey){try{const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2.105.0');authClient=createClient(config.supabaseUrl,config.publishableKey,{auth:{experimental:{passkey:true},persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});if(session?.access_token&&session?.refresh_token){const {error}=await authClient.auth.setSession({access_token:session.access_token,refresh_token:session.refresh_token});if(error)throw error;}}catch(error){console.error('Passkey setup could not start',error);authClient=null;}}
+ if(config.supabaseUrl&&config.publishableKey){try{const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2.105.0');authClient=createClient(config.supabaseUrl,config.publishableKey,{auth:{experimental:{passkey:true},persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});}catch(error){console.error('Passkey setup could not start',error);authClient=null;}}
  const hash=new URLSearchParams(location.hash.slice(1));
  if(hash.has('access_token')){const access_token=hash.get('access_token');const recovery=hash.get('type')==='recovery';history.replaceState({},'',location.pathname);try{const r=await fetch(config.supabaseUrl+'/auth/v1/user',{headers:{apikey:config.publishableKey,Authorization:'Bearer '+access_token}});if(!r.ok)throw new Error('Email link expired.');setSession({access_token,refresh_token:hash.get('refresh_token'),expires_at:Date.now()/1000+Number(hash.get('expires_in')||3600),user:await r.json()});if(recovery)modal('<h2>Set your new password</h2><form class="form" id="password-form"><label>New password</label><input name="password" type="password" minlength="10" autocomplete="new-password" required><div class="actions"><button class="primary">Update password</button></div></form>');}catch(err){notify(err.message);}}
- if(session){try{await loadCloud();}catch(err){notify(err.message);state=emptyState();mode='cloud';}}else state=sampleState();render();
+ if(session){try{await loadCloud();if(authClient&&session)await authClient.auth.setSession({access_token:session.access_token,refresh_token:session.refresh_token});}catch(err){notify(err.message);state=session?emptyState():sampleState();mode=session?'cloud':'preview';}}else state=sampleState();render();
  void loadRates();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
  const result=new URLSearchParams(location.search).get('gmail');if(result){notify(result==='connected'?'Gmail connected. You can now sync.':'Gmail connection was not completed.');history.replaceState({},'',location.pathname+'#settings');render();}
