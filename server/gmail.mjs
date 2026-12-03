@@ -22,7 +22,29 @@ export async function finish(code,state,cookie){
  const profile=await client.request({url:'https://gmail.googleapis.com/gmail/v1/users/me/profile'});
  await db('ww_connections?on_conflict=user_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:row.user_id,email:profile.data.emailAddress,encrypted_token:seal(tokens.refresh_token,row.user_id),last_error:null,page_token:null})});
 }
-export async function disconnect(userId){const [c]=await db('ww_connections?user_id=eq.'+userId);if(c){const client=oauth();try{await client.revokeToken(unseal(c.encrypted_token,userId));}catch{throw error('Google revocation failed. Try again, or revoke WealthWise in your Google account settings.',502);}await db('ww_connections?user_id=eq.'+userId,{method:'DELETE'});}}
+export async function disconnect(userId){
+ const filter='ww_connections?user_id=eq.'+encodeURIComponent(userId);
+ const [connection]=await db(filter);
+ if(!connection)return {googleRevoked:true};
+ let googleRevoked=false;
+ try{
+   const token=unseal(connection.encrypted_token,userId);
+   const response=await fetch('https://oauth2.googleapis.com/revoke',{
+     method:'POST',
+     body:new URLSearchParams({token}),
+     signal:AbortSignal.timeout(8000)
+   });
+   googleRevoked=response.ok;
+ }catch{
+   // Removing the stored credential must also work if it can no longer be decrypted or revoked.
+ }
+ const deleted=await db(filter+'&encrypted_token=eq.'+encodeURIComponent(connection.encrypted_token),{method:'DELETE'});
+ if(!deleted?.length){
+   const [current]=await db(filter);
+   if(current)throw error('Your Gmail connection changed. Please try disconnecting again.',409);
+ }
+ return {googleRevoked};
+}
 function flatten(part,kind,result=[]){if(part.mimeType===kind&&part.body?.data)result.push(Buffer.from(part.body.data,'base64url').toString('utf8'));for(const p of part.parts||[])flatten(p,kind,result);return result;}
 function pdfParts(part,result=[]){if(part.mimeType==='application/pdf'&&part.body?.attachmentId)result.push(part);for(const p of part.parts||[])pdfParts(p,result);return result;}
 export async function sync(userId){
