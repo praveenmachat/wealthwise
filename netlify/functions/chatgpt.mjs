@@ -89,4 +89,4 @@ export default async function handler(req){
    return toolText(id,err.status?err.message:'WealthWise could not confirm this import.',true);
  }
 }
-export const config={path:['/api/chatgpt',metadataPath]};
+export const config={path:['/api/chatgpt','/.well-known/oauth-protected-resource/api/chatgpt']};
