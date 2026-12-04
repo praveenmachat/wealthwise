@@ -8,7 +8,44 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 const today=()=>new Date().toLocaleDateString('en-CA'),uid=()=>crypto.randomUUID();
 let authClient=null,fx=null;
 let state=emptyState(),revision=0,session=null,config={},mode='preview',page='home',assetFilter='all',chat=[],busy=false;
-try{session=JSON.parse(sessionStorage.getItem('ww-next-session'));}catch{}
+const sessionKey='ww-next-session';
+const rememberedKey='ww-next-remembered-session';
+const rememberDuration=30*24*60*60*1000;
+let rememberUntil=0,expiryTimer,refreshing;
+function rememberedSession(){
+ try{
+   const saved=JSON.parse(localStorage.getItem(rememberedKey));
+   if(saved?.until>Date.now()&&saved.session?.refresh_token)return saved;
+   if(saved)localStorage.removeItem(rememberedKey);
+ }catch{}
+ return null;
+}
+const remembered=rememberedSession();
+try{
+ session=JSON.parse(sessionStorage.getItem(sessionKey));
+ if(!session&&remembered){
+   session=remembered.session;
+   rememberUntil=remembered.until;
+   scheduleExpiry();
+ }
+}catch{}
+function scheduleExpiry(){
+ clearTimeout(expiryTimer);
+ if(rememberUntil)expiryTimer=setTimeout(checkExpiry,Math.max(0,Math.min(rememberUntil-Date.now(),2147483647)));
+}
+function checkExpiry(){
+ if(rememberUntil&&rememberUntil<=Date.now()){
+   clearSession();
+   notify('Your 30-day sign-in expired. Please sign in again.');
+ }else scheduleExpiry();
+}
+window.addEventListener('focus',checkExpiry);
+window.addEventListener('storage',event=>{
+ if(event.key!==rememberedKey||!rememberUntil)return;
+ const saved=rememberedSession();
+ if(!saved||saved.until!==rememberUntil||saved.session.user.id!==session?.user?.id)clearSession(false);
+ else session=saved.session;
+});
 const nav=[['home','◫','Overview'],['assets','◇','My portfolio'],['activity','↗','Activity'],['assistant','✦','Assistant'],['review','☑','Review inbox'],['settings','⚙','Connections']];
 const symbols={bank:'▤',fd:'◷',property:'⌂',metal:'◇',vehicle:'↗',stock:'⌁',fund:'◫',insurance:'♧',loan:'↙',card:'▱',other:'◌'};
 const fmt=(n,c=state.settings.currency)=>{
@@ -92,7 +129,7 @@ function openProposalReview(id){
  const source=document.createElement('p');source.className='sub';source.textContent='Source: '+(p.source||'Assistant')+'. '+(p.evidence||'');f.prepend(source);
 }
 function review(){return heading('A quick second look.','Check the details. Keep your financial picture accurate.')+state.proposals.filter(p=>p.status==='pending').map(p=>`<section class="panel"><div class="panel-heading"><h2>${esc(p.title||'Proposed update')}</h2><span class="badge amber">Needs review</span></div><p class="sub">${esc(p.reason||'Please verify the extracted details.')}</p>${proposalSummary(p)}<p class="source">Source: ${esc(p.source)} · ${esc(p.createdAt)}<br>${esc(p.evidence||'')}</p><div class="review-actions">${p.command.action==='asset.save'?'<button class="primary" data-proposal-edit="'+p.id+'">Review and approve</button>':'<button class="primary" data-approve="'+p.id+'">Approve update</button>'}<button data-reject="${p.id}">Dismiss</button></div></section>`).join('')+(state.proposals.some(p=>p.status==='pending')?'':`<section class="panel">${empty('All clear. New uncertain updates will appear here.')}</section>`)+`<section class="panel"><div class="panel-heading"><h2>Change history</h2></div>${state.audit.slice(0,20).map(a=>`<div class="list-row"><span class="row-icon">✓</span><div class="row-info"><strong>${esc(a.after?.name||a.action)}</strong><small>${esc(a.source)} · ${new Date(a.at).toLocaleString()}</small></div><span class="badge">Saved</span></div>`).join('')||empty('Every saved change leaves a record here.')}</section>`;}
-function gmailImportPanel(){return `<section class="panel"><h2>Import from Gmail with ChatGPT</h2>
+function gmailImportPanel(){return `<section class="panel"><h2>Manual Gmail import with ChatGPT</h2>
 <p class="sub">Optional. Connect Gmail in ChatGPT using a paid plan with Gmail available. Review the generated prompt before copying it. It includes WealthWise account names and IDs to help match balances.</p>
 <form id="gmail-prompt-form" class="form">
 <label>Sender email addresses (comma-separated)</label>
@@ -109,29 +146,84 @@ function gmailImportPanel(){return `<section class="panel"><h2>Import from Gmail
 ${config.gmailConnected?'<p class="sub">An older WealthWise Gmail connection is still linked.</p><button data-act="disconnect">Disconnect old Gmail connection</button>':''}
 </section>`;}
 function chatgptConnectionPanel(){
- const action=!session
-   ?'<button data-act="account">Sign in to WealthWise</button>'
-   :config.chatgptInstallUrl
-     ?`<a class="primary" href="${esc(config.chatgptInstallUrl)}" target="_blank" rel="noopener noreferrer">Connect your ChatGPT</a>`
-     :'<p class="sub">Direct linking is awaiting setup. You can use the Gmail JSON import below.</p>';
- return `<section class="panel"><h2>Your ChatGPT account</h2><p class="sub">Link your own ChatGPT account to send receipt and Gmail import drafts to your WealthWise Review inbox. For email imports, connect Gmail separately in ChatGPT.</p>${action}</section>`;
+ const installUrl=config.chatgptInstallUrl;
+ const action=session&&installUrl
+   ?`<a class="primary" href="${esc(installUrl)}" target="_blank" rel="noopener noreferrer">Connect your ChatGPT</a>`
+   :'<button class="primary" type="button" disabled>Connect your ChatGPT</button>';
+ return `<section class="panel"><h2>Your ChatGPT account</h2>
+ <p class="sub">${installUrl?(session?'Authorize WealthWise in your own ChatGPT account to send drafts to your Review inbox.':'Sign in to WealthWise to connect your ChatGPT account.'):'Direct linking isn’t available yet. To import Gmail updates now, use the JSON import below.'}</p>${action}</section>`;
 }
 function settings(){return heading('Connected, on your terms.','Choose what to track and what your assistant can update.')+chatgptConnectionPanel()+`<div class="grid">${gmailImportPanel()}<section class="panel"><h2>Your preferences</h2><form class="form" id="settings-form"><label>Home currency</label><select name="currency">${options(CURRENCIES,state.settings.currency)}</select><label>Your timezone</label><input name="timezone" value="${esc(state.settings.timezone)}" required><label class="check"><input type="checkbox" name="autoSave" ${state.settings.autoSave?'checked':''}>Auto-save independently verified updates</label><p>Uncertain values always go to the review inbox. Model confidence alone is not verification.</p><button class="primary" type="submit">Save preferences</button></form></section></div><section class="panel"><h2>Biometric sign-in</h2><p class="sub">Add a passkey on this phone. Your device can verify you with fingerprint, face unlock, or its screen lock. WealthWise never receives your biometric data.</p><button class="primary" data-act="passkey-register" ${!session||!authClient||!window.PublicKeyCredential?'disabled':''}>Add passkey on this device</button><p class="sub">${!window.PublicKeyCredential?'Passkeys are not supported by this browser.':!authClient?'Passkey setup is unavailable until the app is configured.':'Register while signed in, then use “Sign in with passkey” next time.'}</p></section><section class="panel"><h2>Your data belongs to you</h2><p class="sub">Export your portfolio, transactions and change history.</p><button data-act="export">Download my data</button></section>`;}
 function render(){
  page=location.hash.slice(1)||'home';if(!nav.some(n=>n[0]===page))page='home';
  for(const selector of ['#navigation','#mobile-nav'])$(selector).innerHTML=nav.filter(n=>selector!=='#mobile-nav'||n[0]!=='settings').map(([id,sym,name])=>`<button data-page="${id}" class="${page===id?'active':''}" ${page===id?'aria-current="page"':''}><span class="symbol">${sym}</span><span>${selector==='#mobile-nav'?({home:'Home',assets:'Portfolio',activity:'Activity',assistant:'Assistant',review:'Review'}[id]):name}</span>${id==='review'&&state.proposals.filter(p=>p.status==='pending').length?'<span class="badge">'+state.proposals.filter(p=>p.status==='pending').length+'</span>':''}</button>`).join('');
- $('#main').innerHTML=(mode==='preview'?'<div class="preview-tag"><span>INTERACTIVE PREVIEW · Sample data, not your accounts</span><button data-act="account">Create your account ↗</button></div>':'')+(['home','assets','review'].includes(page)?loanDuePanel():'')+({home,assets:portfolio,activity,assistant,review,settings}[page])();
+ $('#main').innerHTML=(mode==='preview'?'<div class="preview-tag"><span>INTERACTIVE PREVIEW · Sample data, not your accounts</span><div class="auth-options"><button class="primary" data-act="account">Sign in</button><button data-act="signup">Create account</button></div></div>':'')+(['home','assets','review'].includes(page)?loanDuePanel():'')+({home,assets:portfolio,activity,assistant,review,settings}[page])();
  $('#currency').innerHTML=options(CURRENCIES,state.settings.currency);$('#mode-label').textContent=mode==='preview'?'Preview workspace':'Private cloud workspace';
- $('#account-button span').textContent=session?.user?.email||'Sign in / create account';
+ $('#account-button span').textContent=session?.user?.email||'Sign in';
  labelControls($('#main'));
 }
 async function api(path,body){
+ checkExpiry();
  const requestUser=session?.user?.id;
- if(session&&session.expires_at*1000<Date.now()+60000){const r=await authRequest('/token?grant_type=refresh_token',{refresh_token:session.refresh_token});if(requestUser!==session?.user?.id)throw new Error('Account changed. Please retry.');setSession(r);}
+ if(session&&session.expires_at*1000<Date.now()+60000)await refreshSession();
+ if(requestUser!==session?.user?.id)throw new Error('Account changed. Please retry.');
  const r=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...(session?{Authorization:'Bearer '+session.access_token}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});const j=await r.json();if(requestUser!==session?.user?.id)throw new Error('Account changed. Please retry in your current account.');if(!r.ok)throw new Error(j.error||'The request could not be completed.');return j;
 }
-function setSession(s){session=s;sessionStorage.setItem('ww-next-session',JSON.stringify(s));if(authClient&&s?.access_token&&s?.refresh_token)void authClient.auth.setSession({access_token:s.access_token,refresh_token:s.refresh_token});}
-async function authRequest(path,body){if(!config.supabaseUrl)throw new Error('Account service is not configured for this preview yet.');const r=await fetch(config.supabaseUrl+'/auth/v1'+path,{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.msg||j.message||j.error_description||'Account request failed.');return j;}
+function setSession(s,until=0){
+ if(until){
+   try{localStorage.setItem(rememberedKey,JSON.stringify({session:s,until}));}
+   catch{until=0;notify('This browser could only keep you signed in for this tab.');}
+ }
+ if(until)sessionStorage.removeItem(sessionKey);
+ else{
+   try{localStorage.removeItem(rememberedKey);}catch{}
+   sessionStorage.setItem(sessionKey,JSON.stringify(s));
+ }
+ session=s;
+ rememberUntil=until;
+ scheduleExpiry();
+ if(authClient&&s?.access_token&&s?.refresh_token)void authClient.auth.setSession({access_token:s.access_token,refresh_token:s.refresh_token});
+}
+function clearSession(removeRemembered=true){
+ session=null;
+ rememberUntil=0;
+ clearTimeout(expiryTimer);
+ sessionStorage.removeItem(sessionKey);
+ if(removeRemembered){try{localStorage.removeItem(rememberedKey);}catch{}}
+ if(authClient)void authClient.auth.signOut({scope:'local'}).catch(()=>{});
+ chat=[];
+ revision=0;
+ state=sampleState();
+ mode='preview';
+ $('#dialog').close();
+ render();
+}
+function refreshSession(){
+ if(refreshing)return refreshing;
+ const userId=session.user.id,until=rememberUntil;
+ const refresh=async()=>{
+   if(userId!==session?.user?.id||until!==rememberUntil)throw new Error('Account changed. Please retry.');
+   if(until){
+     const saved=rememberedSession();
+     if(saved?.until!==until||saved.session.user.id!==userId){clearSession(false);throw new Error('Please sign in again.');}
+     session=saved.session;
+   }
+   if(session.expires_at*1000>=Date.now()+60000)return;
+   const previous=session;
+   let next;
+   try{next=await authRequest('/token?grant_type=refresh_token',{refresh_token:previous.refresh_token});}
+   catch(err){
+     if(session===previous&&[400,401,403].includes(err.status))clearSession();
+     throw err;
+   }
+   if(session!==previous||until!==rememberUntil)throw new Error('Account changed. Please retry.');
+   if(until&&until<=Date.now()){checkExpiry();throw new Error('Please sign in again.');}
+   setSession(next,until);
+ };
+ refreshing=(until&&navigator.locks?navigator.locks.request(rememberedKey,refresh):refresh()).finally(()=>{refreshing=null;});
+ return refreshing;
+}
+async function authRequest(path,body){if(!config.supabaseUrl)throw new Error('Account service is not configured for this preview yet.');const r=await fetch(config.supabaseUrl+'/auth/v1'+path,{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify(body)});if(r.status===204)return null;const j=await r.json();if(!r.ok)throw Object.assign(new Error(j.msg||j.message||j.error_description||'Account request failed.'),{status:r.status});return j;}
 async function save(command){if(busy)throw new Error('Please wait for the current save.');busy=true;try{const requestId=uid();if(mode==='preview'){const meta={id:requestId,now:new Date().toISOString(),source:'preview'};state=command.action==='bank-sms.import'?saveBankEntry(state,command.data,meta):mutate(state,command,meta);}else{const r=await api('workspace',{command,revision,requestId});state=r.data;revision=r.revision;}render();notify(mode==='preview'?'Saved in this preview session only.':'Saved to your private account.');}finally{busy=false;}}
 function cardFields(a){
  const amounts=[['creditLimit','Credit limit'],['availableCredit','Available credit'],['availableCashLimit','Available cash limit'],['amountDue','Statement amount due'],['minimumPayment','Minimum payment']];
@@ -231,7 +323,23 @@ function bankSmsReview(draft,result){
  <button name="intent" value="entry" type="submit">Save transaction only</button></div></form>`);
 }
 function txForm(kind='expense',id){const t=state.transactions.find(t=>t.id===id);modal(`<h2>${t?'Edit entry':'A small moment, recorded.'}</h2><form class="form" id="tx-form" data-id="${id||''}"><label>Entry type</label><select name="kind">${options([['expense','Expense'],['income','Income'],['transfer','Transfer / card repayment']],t?.kind||kind)}</select><label>Description</label><input name="name" value="${esc(t?.name||'')}" placeholder="e.g. Groceries" required maxlength="160"><div class="two-col"><div><label>Amount</label><input name="amount" type="number" min=".01" step=".01" required value="${t?t.amount/100:''}"></div><div><label>Currency</label><select name="currency">${options(CURRENCIES,t?.currency||state.settings.currency)}</select></div></div><div class="two-col"><div><label>Date</label><input name="date" type="date" required value="${t?.date||today()}"></div><div><label>Category</label><input name="category" value="${esc(t?.category||'Other')}" list="categories"><datalist id="categories"><option>Food</option><option>Dining</option><option>Transport</option><option>Housing</option><option>Health</option><option>Salary</option><option>Shopping</option></datalist></div></div><label>Account (optional)</label><select name="accountId"><option value="">Not linked</option>${options(state.assets.filter(a=>!a.archived).map(a=>[a.id,a.name]),t?.accountId)}</select><label>Transaction reference (optional)</label><input name="reference" value="${esc(t?.reference||'')}"><p>This records a transaction. It does not replace a statement balance.</p><div class="actions"><button class="primary" type="submit">Save entry</button></div></form>`);}
-function accountForm(){modal(`<h2>${session?'Your account':'Your money. Your space.'}</h2>${session?`<p>${esc(session.user.email)}</p><button data-act="logout">Sign out</button>`:`<p class="sub">Create an account with your email. Verify it before accessing your private workspace.</p><form class="form" id="auth-form"><label>Email</label><input name="email" type="email" autocomplete="email" required><label>Password</label><input name="password" type="password" minlength="10" autocomplete="current-password" required><div class="auth-options">${authClient&&window.PublicKeyCredential?'<button type="button" class="primary" data-act="passkey-login">Sign in with passkey</button>':''}<button class="primary" name="intent" value="login">Sign in</button><button name="intent" value="signup">Create account</button><button type="button" data-act="reset">Forgot password?</button></div><p id="auth-message" role="status"></p></form>`}`);}
+function accountForm(intent='login'){
+ if(session){
+   modal(`<h2>Your account</h2><p>${esc(session.user.email)}</p><button data-act="logout">Sign out</button>`);
+   return;
+ }
+ const signup=intent==='signup';
+ const title=signup?'Create account':'Sign in';
+ modal(`<h2>${title}</h2>${signup?'<p class="sub">Verify your email to access your private workspace.</p>':''}
+ <form class="form" id="auth-form" data-intent="${intent}">
+ <label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="email" required>
+ <label for="auth-password">Password</label><input id="auth-password" name="password" type="password" minlength="10" autocomplete="${signup?'new-password':'current-password'}" required>
+ ${signup?'':'<label class="check"><input type="checkbox" name="remember">Keep me signed in for 30 days</label>'}
+ <div class="auth-options"><button class="primary" type="submit">${title}</button>
+ ${!signup&&authClient&&window.PublicKeyCredential?'<button type="button" data-act="passkey-login">Sign in with passkey</button>':''}
+ ${signup?'':'<button type="button" data-act="reset">Forgot password?</button>'}</div>
+ <p id="auth-message" role="status"></p></form>`);
+}
 function receiptForm(){modal(`<h2>A bill. A clearer picture.</h2><p class="sub">Take a photo or choose an image. The assistant will extract a proposed expense for you to check. Images are sent to the AI provider only when you choose “Read bill”.</p><form class="form" id="receipt-form"><div class="upload-zone">▧<br><label for="bill">Photograph or upload your bill</label><input id="bill" name="bill" type="file" accept="image/jpeg,image/png,image/webp" capture="environment"><button type="button" data-paste-image>Paste image</button><p>Or press Ctrl+V / Command+V to paste a screenshot.</p></div><label>Anything to add?</label><textarea name="notes" placeholder="e.g. Paid from my everyday account"></textarea><div class="actions"><button class="primary" type="submit">Read bill ↗</button></div></form>`);}
 async function sendAssistant(text,image){if(mode==='preview')throw new Error('AI extraction needs a configured server. Use Add expense to try manual entry in the preview.');const r=await api('assistant',{message:text,image,requestId:uid()});chat.push({role:'assistant',text:r.reply});if(r.data){state=r.data;revision=r.revision;}render();}
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;try{
@@ -254,11 +362,11 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
   return;
  }
  if(b.dataset.prompt){$('#chat-form textarea').value=b.dataset.prompt;$('#chat-form textarea').focus();return;}
- const action=b.dataset.act;if(action==='passkey-login'){if(!authClient||!window.PublicKeyCredential)throw new Error('Passkey sign-in is not available in this browser.');const {data,error}=await authClient.auth.signInWithPasskey();if(error)throw error;if(!data?.session)throw new Error('Passkey sign-in did not return a session.');setSession(data.session);await loadCloud();$('#dialog').close();render();notify('Signed in with your passkey.');}if(action==='passkey-register'){if(!session||!authClient||!window.PublicKeyCredential)throw new Error('Sign in first and use a browser that supports passkeys.');const {error}=await authClient.auth.registerPasskey();if(error)throw error;notify('Passkey added on this device.');}if(action==='asset')assetForm();if(action==='asset-screenshot')assetScreenshotForm();if(action==='account-camera')$('#account-camera').click();if(action==='expense'||action==='income')txForm(action);if(action==='bank-sms')bankSmsForm();if(action==='sms-edit'&&bankSmsDraft)bankSmsDetails(bankSmsDraft);if(action==='receipt')receiptForm();if(action==='account')accountForm();
+ const action=b.dataset.act;if(action==='passkey-login'){if(!authClient||!window.PublicKeyCredential)throw new Error('Passkey sign-in is not available in this browser.');const {data,error}=await authClient.auth.signInWithPasskey();if(error)throw error;if(!data?.session)throw new Error('Passkey sign-in did not return a session.');setSession(data.session,$('#auth-form [name=remember]').checked?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();await showChatgptConsent();notify('Signed in with your passkey.');}if(action==='passkey-register'){if(!session||!authClient||!window.PublicKeyCredential)throw new Error('Sign in first and use a browser that supports passkeys.');const {error}=await authClient.auth.registerPasskey();if(error)throw error;notify('Passkey added on this device.');}if(action==='asset')assetForm();if(action==='asset-screenshot')assetScreenshotForm();if(action==='account-camera')$('#account-camera').click();if(action==='expense'||action==='income')txForm(action);if(action==='bank-sms')bankSmsForm();if(action==='sms-edit'&&bankSmsDraft)bankSmsDetails(bankSmsDraft);if(action==='receipt')receiptForm();if(action==='account')accountForm();if(action==='signup')accountForm('signup');
  if(action==='sip')modal(`<h2>Give your goal a rhythm.</h2><form class="form" id="sip-form"><label>Plan name</label><input name="name" required><label>Mutual fund</label><select name="assetId" required><option value="">Choose a fund</option>${options(state.assets.filter(a=>a.type==='fund'&&!a.archived).map(a=>[a.id,a.name]))}</select><label>Monthly contribution</label><input name="amount" type="number" min=".01" step=".01" required><label>Currency</label><select name="currency">${options(CURRENCIES,state.settings.currency)}</select><label>Debit day (1–28)</label><input name="day" type="number" min="1" max="28" required><div class="actions"><button class="primary">Save SIP plan</button></div></form>`);
- if(action==='logout'){if(mode!=='preview')await authRequest('/logout',{}).catch(()=>{});session=null;chat=[];sessionStorage.removeItem('ww-next-session');state=sampleState();mode='preview';$('#dialog').close();render();}
+ if(action==='logout'){clearSession();}
  if(action==='reset'){const email=$('#auth-form [name=email]');if(!email.reportValidity())return;await authRequest('/recover?redirect_to='+encodeURIComponent(location.origin+'/?recovery=1'),{email:email.value});$('#auth-message').textContent='Check your email for a reset link.';}
- if(action==='disconnect'){await api('gmail',{action:'disconnect'});config.gmailConnected=false;render();notify('Gmail disconnected.');}
+ if(action==='disconnect'){const result=await api('gmail',{action:'disconnect'});config.gmailConnected=false;render();notify(result.googleRevoked===false?'Disconnected from WealthWise. To remove any remaining access, check Google Account → Third-party connections.':'Gmail disconnected.');}
  if(action==='rates'){await loadRates();}
  if(action==='export'){const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='wealthwise-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
  }catch(err){notify(err.message);}finally{b.disabled=false;}});
@@ -309,20 +417,69 @@ document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target
  if(f.id==='settings-form'){data.autoSave=f.elements.autoSave.checked;data.gmailQuery=state.settings.gmailQuery;data.trustedSenders=state.settings.trustedSenders.join(', ');await save({action:'settings.save',data});}
  if(f.id==='chat-form'){chat.push({role:'user',text:data.message});await sendAssistant(data.message);}
  if(f.id==='receipt-form'){const image=await accountImageData(selectedImage(f));await sendAssistant(data.notes||'Read this bill and propose an expense.',image);$('#dialog').close();location.hash='review';}
- if(f.id==='auth-form'){const intent=button.value;const r=await authRequest(intent==='signup'?'/signup?redirect_to='+encodeURIComponent(location.origin):'/token?grant_type=password',{email:data.email,password:data.password});if(intent==='signup'&&!r.access_token){$('#auth-message').textContent='Check your email and verify your account, then sign in.';return;}setSession(r);await loadCloud();$('#dialog').close();render();}
+ if(f.id==='auth-form'){const intent=f.dataset.intent;const r=await authRequest(intent==='signup'?'/signup?redirect_to='+encodeURIComponent(location.origin):'/token?grant_type=password',{email:data.email,password:data.password});if(intent==='signup'&&!r.access_token){$('#auth-message').textContent='Check your email and verify your account, then sign in.';return;}setSession(r,intent==='login'&&data.remember==='on'?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();await showChatgptConsent();}
  if(f.id==='password-form'){const r=await fetch(config.supabaseUrl+'/auth/v1/user',{method:'PUT',headers:{apikey:config.publishableKey,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({password:data.password})});if(!r.ok)throw new Error('Could not update password. Request a new reset link.');$('#dialog').close();notify('Password updated.');}
  }catch(err){notify(err.message);if(f.id==='asset-image-form')scanFeedback(err.message,true);}finally{if(button){button.disabled=false;if(f.id==='asset-image-form')button.textContent='Scan and review';}}});
 async function loadCloud(){const r=await api('workspace');state=r.data;revision=r.revision;config={...config,...r.connections};mode='cloud';}
-$('#close-dialog').onclick=()=>$('#dialog').close();$('#account-button').onclick=accountForm;$('#profile').onclick=accountForm;
+$('#close-dialog').onclick=()=>$('#dialog').close();$('#account-button').onclick=()=>accountForm();$('#profile').onclick=()=>accountForm();
 $('#currency').onchange=e=>{state.settings.currency=e.target.value;render();};window.addEventListener('hashchange',render);
 let installEvent;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;$('#install').hidden=false;});$('#install').onclick=async()=>{await installEvent?.prompt();$('#install').hidden=true;};
 async function loadRates(){try{fx=await api('rates');render();}catch{notify('Exchange rates unavailable. INR totals will show after rates load.');}}
+async function showChatgptConsent(){
+ if(location.pathname!=='/oauth/consent')return;
+ const authorizationId=new URLSearchParams(location.search).get('authorization_id');
+ const {chatgptClientId,chatgptCallbackUrl}=config;
+ if(!authorizationId||!chatgptClientId||!chatgptCallbackUrl||!authClient){
+   modal('<h2>Connection unavailable</h2><p>Start a new WealthWise connection from ChatGPT.</p>');
+   return;
+ }
+ if(!session){accountForm();return;}
+ const account=session;
+ function returnToChatgpt(value){
+   const destination=new URL(value);
+   const callback=new URL(chatgptCallbackUrl);
+   if(destination.origin!==callback.origin||destination.pathname!==callback.pathname||destination.username||destination.password)throw new Error('Unexpected ChatGPT callback.');
+   location.assign(destination.href);
+ }
+ try{
+   const {error:sessionError}=await authClient.auth.setSession({access_token:account.access_token,refresh_token:account.refresh_token});
+   if(sessionError)throw sessionError;
+   const {data,error}=await authClient.auth.oauth.getAuthorizationDetails(authorizationId);
+   if(error)throw error;
+   if(session?.user?.id!==account.user.id)return;
+   if(data.redirect_url){returnToChatgpt(data.redirect_url);return;}
+   if(data.client?.id!==chatgptClientId||data.redirect_uri!==chatgptCallbackUrl)throw new Error('Unrecognized OAuth application.');
+   modal(`<h2>Connect ChatGPT to WealthWise</h2>
+   <p>Signed in as ${esc(account.user.email)}.</p>
+   <p>ChatGPT can send receipt and transaction drafts to your Review inbox. You approve drafts before they are saved to your accounts.</p>
+   ${data.scope?`<p>Requested identity permissions: ${esc(data.scope)}</p>`:''}
+   <div class="actions"><button id="oauth-approve" class="primary">Authorize ChatGPT</button><button id="oauth-deny">Cancel connection</button></div>`);
+   const approve=$('#oauth-approve'),deny=$('#oauth-deny');
+   async function decide(method){
+     if(session?.user?.id!==account.user.id)return;
+     approve.disabled=deny.disabled=true;
+     try{
+       const result=await authClient.auth.oauth[method](authorizationId,{skipBrowserRedirect:true});
+       if(result.error)throw result.error;
+       returnToChatgpt(result.data.redirect_url);
+     }catch{
+       notify('Could not complete the connection. Start a new request from ChatGPT.');
+       approve.disabled=deny.disabled=false;
+     }
+   }
+   approve.onclick=()=>decide('approveAuthorization');
+   deny.onclick=()=>decide('denyAuthorization');
+ }catch{
+   modal('<h2>Connection unavailable</h2><p>Start a new WealthWise connection from ChatGPT.</p>');
+ }
+}
 async function boot(){
  try{const r=await fetch('/api/config');if(!r.ok)throw new Error('Configuration unavailable');config=await r.json();}catch{config={};}
- if(config.supabaseUrl&&config.publishableKey){try{const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2.105.0');authClient=createClient(config.supabaseUrl,config.publishableKey,{auth:{experimental:{passkey:true},persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});if(session?.access_token&&session?.refresh_token){const {error}=await authClient.auth.setSession({access_token:session.access_token,refresh_token:session.refresh_token});if(error)throw error;}}catch(error){console.error('Passkey setup could not start',error);authClient=null;}}
+ if(config.supabaseUrl&&config.publishableKey){try{const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2.105.0');authClient=createClient(config.supabaseUrl,config.publishableKey,{auth:{experimental:{passkey:true},persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});}catch(error){console.error('Passkey setup could not start',error);authClient=null;}}
  const hash=new URLSearchParams(location.hash.slice(1));
  if(hash.has('access_token')){const access_token=hash.get('access_token');const recovery=hash.get('type')==='recovery';history.replaceState({},'',location.pathname);try{const r=await fetch(config.supabaseUrl+'/auth/v1/user',{headers:{apikey:config.publishableKey,Authorization:'Bearer '+access_token}});if(!r.ok)throw new Error('Email link expired.');setSession({access_token,refresh_token:hash.get('refresh_token'),expires_at:Date.now()/1000+Number(hash.get('expires_in')||3600),user:await r.json()});if(recovery)modal('<h2>Set your new password</h2><form class="form" id="password-form"><label>New password</label><input name="password" type="password" minlength="10" autocomplete="new-password" required><div class="actions"><button class="primary">Update password</button></div></form>');}catch(err){notify(err.message);}}
- if(session){try{await loadCloud();}catch(err){notify(err.message);state=emptyState();mode='cloud';}}else state=sampleState();render();
+ if(session){try{await loadCloud();if(authClient&&session)await authClient.auth.setSession({access_token:session.access_token,refresh_token:session.refresh_token});}catch(err){notify(err.message);state=session?emptyState():sampleState();mode=session?'cloud':'preview';}}else state=sampleState();render();
+ if(location.pathname==='/oauth/consent')await showChatgptConsent();
  void loadRates();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
  const result=new URLSearchParams(location.search).get('gmail');if(result){notify(result==='connected'?'Gmail connected. You can now sync.':'Gmail connection was not completed.');history.replaceState({},'',location.pathname+'#settings');render();}
