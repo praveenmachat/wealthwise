@@ -20,6 +20,10 @@
   from = "/app"
   to = "/"
   status = 302
+[[redirects]]
+  from = "/oauth/consent"
+  to = "/index.html"
+  status = 200
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"

@@ -41,3 +41,14 @@ This is an initial implementation, not a fully validated public financial servic
 The production OAuth callback is `https://wealthwisemsp.netlify.app/api/gmail/callback`. Google client credentials and token encryption are configured in Netlify's production environment, not in this repository. Gmail remains in Google testing mode until test-user authorization and public verification are completed.
 
 Production extraction selects `gpt-4.1-mini` through `OPENAI_MODEL`. The OpenAI SDK uses Netlify AI Gateway's runtime credentials; no provider secret is included in the browser. AI requests consume the team's existing Netlify credits. Model-generated financial changes remain proposals requiring review.
+
+## Connect personal ChatGPT (preview)
+
+The ChatGPT app uses the WealthWise MCP endpoint at `/api/chatgpt`. Its only action sends draft updates to the linked user's Review inbox. Manual imports, including JSON from personal ChatGPT, remain available.
+
+1. Apply `database/chatgpt-oauth.sql` before enabling OAuth. Enable the Supabase OAuth 2.1 server, set up its WealthWise sign-in and consent screen, and register a dedicated ChatGPT OAuth client with the callback URI given by ChatGPT. Use authorization code with PKCE. Restrict the consent screen to the registered client and clearly describe its import-draft permission.
+2. Configure the Supabase custom access token hook so this dedicated client's token retains the Supabase user subject and client ID and includes the exact MCP URL as its audience. Verify the token can call Supabase Auth's user endpoint with that audience. Configure the dedicated client ID as `CHATGPT_OAUTH_CLIENT_ID` in the Netlify preview environment. The endpoint stays disabled without it.
+3. Add the endpoint as an OAuth-authenticated ChatGPT app in an eligible account. Link two test users and verify their drafts land in isolated review inboxes. Verify that the OAuth token cannot call the ordinary WealthWise workspace endpoint or read the workspace table. Check receipt upload and duplicate retries.
+4. Connect Gmail to the test user's ChatGPT. Set a Work task for new messages from permitted bank or broker senders and ask it to call WealthWise to stage matching records. Verify ChatGPT can use the WealthWise write action from the task on the intended plan and whether approval pauses the run. A matched holding balance is an asset update. Individual broker trade booking and automatic posting are outside this preview.
+
+After the end-to-end checks pass, set `CHATGPT_INSTALL_URL` to the actual HTTPS ChatGPT listing URL for the WealthWise integration. With that URL and `CHATGPT_OAUTH_CLIENT_ID` configured, signed-in users will see **Connect your ChatGPT** under **Connections**. Users authorize the integration in ChatGPT. Private listings are available only to accounts with access.
