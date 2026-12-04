@@ -362,7 +362,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
   return;
  }
  if(b.dataset.prompt){$('#chat-form textarea').value=b.dataset.prompt;$('#chat-form textarea').focus();return;}
- const action=b.dataset.act;if(action==='passkey-login'){if(!authClient||!window.PublicKeyCredential)throw new Error('Passkey sign-in is not available in this browser.');const {data,error}=await authClient.auth.signInWithPasskey();if(error)throw error;if(!data?.session)throw new Error('Passkey sign-in did not return a session.');setSession(data.session,$('#auth-form [name=remember]').checked?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();notify('Signed in with your passkey.');}if(action==='passkey-register'){if(!session||!authClient||!window.PublicKeyCredential)throw new Error('Sign in first and use a browser that supports passkeys.');const {error}=await authClient.auth.registerPasskey();if(error)throw error;notify('Passkey added on this device.');}if(action==='asset')assetForm();if(action==='asset-screenshot')assetScreenshotForm();if(action==='account-camera')$('#account-camera').click();if(action==='expense'||action==='income')txForm(action);if(action==='bank-sms')bankSmsForm();if(action==='sms-edit'&&bankSmsDraft)bankSmsDetails(bankSmsDraft);if(action==='receipt')receiptForm();if(action==='account')accountForm();if(action==='signup')accountForm('signup');
+ const action=b.dataset.act;if(action==='passkey-login'){if(!authClient||!window.PublicKeyCredential)throw new Error('Passkey sign-in is not available in this browser.');const {data,error}=await authClient.auth.signInWithPasskey();if(error)throw error;if(!data?.session)throw new Error('Passkey sign-in did not return a session.');setSession(data.session,$('#auth-form [name=remember]').checked?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();await showChatgptConsent();notify('Signed in with your passkey.');}if(action==='passkey-register'){if(!session||!authClient||!window.PublicKeyCredential)throw new Error('Sign in first and use a browser that supports passkeys.');const {error}=await authClient.auth.registerPasskey();if(error)throw error;notify('Passkey added on this device.');}if(action==='asset')assetForm();if(action==='asset-screenshot')assetScreenshotForm();if(action==='account-camera')$('#account-camera').click();if(action==='expense'||action==='income')txForm(action);if(action==='bank-sms')bankSmsForm();if(action==='sms-edit'&&bankSmsDraft)bankSmsDetails(bankSmsDraft);if(action==='receipt')receiptForm();if(action==='account')accountForm();if(action==='signup')accountForm('signup');
  if(action==='sip')modal(`<h2>Give your goal a rhythm.</h2><form class="form" id="sip-form"><label>Plan name</label><input name="name" required><label>Mutual fund</label><select name="assetId" required><option value="">Choose a fund</option>${options(state.assets.filter(a=>a.type==='fund'&&!a.archived).map(a=>[a.id,a.name]))}</select><label>Monthly contribution</label><input name="amount" type="number" min=".01" step=".01" required><label>Currency</label><select name="currency">${options(CURRENCIES,state.settings.currency)}</select><label>Debit day (1–28)</label><input name="day" type="number" min="1" max="28" required><div class="actions"><button class="primary">Save SIP plan</button></div></form>`);
  if(action==='logout'){clearSession();}
  if(action==='reset'){const email=$('#auth-form [name=email]');if(!email.reportValidity())return;await authRequest('/recover?redirect_to='+encodeURIComponent(location.origin+'/?recovery=1'),{email:email.value});$('#auth-message').textContent='Check your email for a reset link.';}
@@ -417,7 +417,7 @@ document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target
  if(f.id==='settings-form'){data.autoSave=f.elements.autoSave.checked;data.gmailQuery=state.settings.gmailQuery;data.trustedSenders=state.settings.trustedSenders.join(', ');await save({action:'settings.save',data});}
  if(f.id==='chat-form'){chat.push({role:'user',text:data.message});await sendAssistant(data.message);}
  if(f.id==='receipt-form'){const image=await accountImageData(selectedImage(f));await sendAssistant(data.notes||'Read this bill and propose an expense.',image);$('#dialog').close();location.hash='review';}
- if(f.id==='auth-form'){const intent=f.dataset.intent;const r=await authRequest(intent==='signup'?'/signup?redirect_to='+encodeURIComponent(location.origin):'/token?grant_type=password',{email:data.email,password:data.password});if(intent==='signup'&&!r.access_token){$('#auth-message').textContent='Check your email and verify your account, then sign in.';return;}setSession(r,intent==='login'&&data.remember==='on'?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();}
+ if(f.id==='auth-form'){const intent=f.dataset.intent;const r=await authRequest(intent==='signup'?'/signup?redirect_to='+encodeURIComponent(location.origin):'/token?grant_type=password',{email:data.email,password:data.password});if(intent==='signup'&&!r.access_token){$('#auth-message').textContent='Check your email and verify your account, then sign in.';return;}setSession(r,intent==='login'&&data.remember==='on'?Date.now()+rememberDuration:0);await loadCloud();$('#dialog').close();render();await showChatgptConsent();}
  if(f.id==='password-form'){const r=await fetch(config.supabaseUrl+'/auth/v1/user',{method:'PUT',headers:{apikey:config.publishableKey,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({password:data.password})});if(!r.ok)throw new Error('Could not update password. Request a new reset link.');$('#dialog').close();notify('Password updated.');}
  }catch(err){notify(err.message);if(f.id==='asset-image-form')scanFeedback(err.message,true);}finally{if(button){button.disabled=false;if(f.id==='asset-image-form')button.textContent='Scan and review';}}});
 async function loadCloud(){const r=await api('workspace');state=r.data;revision=r.revision;config={...config,...r.connections};mode='cloud';}
@@ -425,12 +425,61 @@ $('#close-dialog').onclick=()=>$('#dialog').close();$('#account-button').onclick
 $('#currency').onchange=e=>{state.settings.currency=e.target.value;render();};window.addEventListener('hashchange',render);
 let installEvent;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;$('#install').hidden=false;});$('#install').onclick=async()=>{await installEvent?.prompt();$('#install').hidden=true;};
 async function loadRates(){try{fx=await api('rates');render();}catch{notify('Exchange rates unavailable. INR totals will show after rates load.');}}
+async function showChatgptConsent(){
+ if(location.pathname!=='/oauth/consent')return;
+ const authorizationId=new URLSearchParams(location.search).get('authorization_id');
+ const {chatgptClientId,chatgptCallbackUrl}=config;
+ if(!authorizationId||!chatgptClientId||!chatgptCallbackUrl||!authClient){
+   modal('<h2>Connection unavailable</h2><p>Start a new WealthWise connection from ChatGPT.</p>');
+   return;
+ }
+ if(!session){accountForm();return;}
+ const account=session;
+ function returnToChatgpt(value){
+   const destination=new URL(value);
+   const callback=new URL(chatgptCallbackUrl);
+   if(destination.origin!==callback.origin||destination.pathname!==callback.pathname||destination.username||destination.password)throw new Error('Unexpected ChatGPT callback.');
+   location.assign(destination.href);
+ }
+ try{
+   const {error:sessionError}=await authClient.auth.setSession({access_token:account.access_token,refresh_token:account.refresh_token});
+   if(sessionError)throw sessionError;
+   const {data,error}=await authClient.auth.oauth.getAuthorizationDetails(authorizationId);
+   if(error)throw error;
+   if(session?.user?.id!==account.user.id)return;
+   if(data.redirect_url){returnToChatgpt(data.redirect_url);return;}
+   if(data.client?.id!==chatgptClientId||data.redirect_uri!==chatgptCallbackUrl)throw new Error('Unrecognized OAuth application.');
+   modal(`<h2>Connect ChatGPT to WealthWise</h2>
+   <p>Signed in as ${esc(account.user.email)}.</p>
+   <p>ChatGPT can send receipt and transaction drafts to your Review inbox. You approve drafts before they are saved to your accounts.</p>
+   ${data.scope?`<p>Requested identity permissions: ${esc(data.scope)}</p>`:''}
+   <div class="actions"><button id="oauth-approve" class="primary">Authorize ChatGPT</button><button id="oauth-deny">Cancel connection</button></div>`);
+   const approve=$('#oauth-approve'),deny=$('#oauth-deny');
+   async function decide(method){
+     if(session?.user?.id!==account.user.id)return;
+     approve.disabled=deny.disabled=true;
+     try{
+       const result=await authClient.auth.oauth[method](authorizationId,{skipBrowserRedirect:true});
+       if(result.error)throw result.error;
+       returnToChatgpt(result.data.redirect_url);
+     }catch{
+       notify('Could not complete the connection. Start a new request from ChatGPT.');
+       approve.disabled=deny.disabled=false;
+     }
+   }
+   approve.onclick=()=>decide('approveAuthorization');
+   deny.onclick=()=>decide('denyAuthorization');
+ }catch{
+   modal('<h2>Connection unavailable</h2><p>Start a new WealthWise connection from ChatGPT.</p>');
+ }
+}
 async function boot(){
  try{const r=await fetch('/api/config');if(!r.ok)throw new Error('Configuration unavailable');config=await r.json();}catch{config={};}
  if(config.supabaseUrl&&config.publishableKey){try{const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2.105.0');authClient=createClient(config.supabaseUrl,config.publishableKey,{auth:{experimental:{passkey:true},persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});}catch(error){console.error('Passkey setup could not start',error);authClient=null;}}
  const hash=new URLSearchParams(location.hash.slice(1));
  if(hash.has('access_token')){const access_token=hash.get('access_token');const recovery=hash.get('type')==='recovery';history.replaceState({},'',location.pathname);try{const r=await fetch(config.supabaseUrl+'/auth/v1/user',{headers:{apikey:config.publishableKey,Authorization:'Bearer '+access_token}});if(!r.ok)throw new Error('Email link expired.');setSession({access_token,refresh_token:hash.get('refresh_token'),expires_at:Date.now()/1000+Number(hash.get('expires_in')||3600),user:await r.json()});if(recovery)modal('<h2>Set your new password</h2><form class="form" id="password-form"><label>New password</label><input name="password" type="password" minlength="10" autocomplete="new-password" required><div class="actions"><button class="primary">Update password</button></div></form>');}catch(err){notify(err.message);}}
  if(session){try{await loadCloud();if(authClient&&session)await authClient.auth.setSession({access_token:session.access_token,refresh_token:session.refresh_token});}catch(err){notify(err.message);state=session?emptyState():sampleState();mode=session?'cloud':'preview';}}else state=sampleState();render();
+ if(location.pathname==='/oauth/consent')await showChatgptConsent();
  void loadRates();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
  const result=new URLSearchParams(location.search).get('gmail');if(result){notify(result==='connected'?'Gmail connected. You can now sync.':'Gmail connection was not completed.');history.replaceState({},'',location.pathname+'#settings');render();}
