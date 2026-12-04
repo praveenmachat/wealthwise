@@ -11,6 +11,12 @@ export default async()=>{
      // An invalid deployment value leaves direct linking unavailable.
    }
  }
- return json({supabaseUrl:env('SUPABASE_URL')||null,publishableKey:env('SUPABASE_PUBLISHABLE_KEY')||null,chatgptInstallUrl});
+ let chatgptCallbackUrl=null;
+ const chatgptClientId=env('CHATGPT_OAUTH_CLIENT_ID')||null;
+ try{
+   const callback=new URL(env('CHATGPT_OAUTH_CALLBACK_URL'));
+   if(callback.origin==='https://chatgpt.com'&&!callback.username&&!callback.password&&!callback.search&&!callback.hash)chatgptCallbackUrl=callback.href;
+ }catch{}
+ return json({chatgptClientId,chatgptCallbackUrl,supabaseUrl:env('SUPABASE_URL')||null,publishableKey:env('SUPABASE_PUBLISHABLE_KEY')||null,chatgptInstallUrl});
 };
 export const config={path:'/api/config',method:'GET'};
