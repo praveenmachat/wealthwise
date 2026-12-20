@@ -130,7 +130,7 @@ export function warningsFor(data, item, reportedBalance = null) {
 }
 
 function assetRecord(data, input) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
@@ -145,7 +145,8 @@ function assetRecord(data, input) {
   }
   if(old?.emi)check(kind===old.kind&&code===old.currency,'Keep the scheduled loan type and currency.')
   if(old?.sips)check(kind===old.kind&&code===old.currency,'Keep the scheduled fund type and currency.')
-  return { ...(old?.sips?{sips:old.sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  const remarks=input.remarks??old?.remarks
+  return { ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(old?.sips?{sips:old.sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {

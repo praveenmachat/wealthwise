@@ -8,6 +8,13 @@ const asset = (overrides = {}) => ({ id: randomUUID(), name: 'Current account', 
 const tx = (overrides = {}) => ({ id: randomUUID(), title: 'Market', type: 'expense', amount: 10,
   category: 'Groceries', currency: 'AED', date: '2026-12-16', assetId: null, source: 'manual', ...overrides })
 const addAsset = (state, item) => apply(state, { op: 'asset', item })
+test('deposit remarks persist through balance edits and can be cleared',()=>{
+  const a=asset({kind:'Deposit'})
+  const initial=addAsset(emptyState(),{...a,remarks:'Family account'})
+  const edited=addAsset(initial,{...a,value:200})
+  assert.equal(edited.assets[0].remarks,'Family account')
+  assert.equal(addAsset(edited,{...a,remarks:''}).assets[0].remarks,undefined)
+})
 const addTx = (state, item, options = {}) => apply(state, { op: 'transaction', item, ...options })
 const freeze = obj => {
   if (obj && typeof obj === 'object') {

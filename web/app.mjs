@@ -125,6 +125,7 @@ function assetForm(a){
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
     ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
+    ${input('remarks','Remarks',a?.remarks||'','maxlength="250" placeholder="Optional"')}
     ${sipDetails(s,a,true)}
     ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
     <small id="assetHint"></small>
