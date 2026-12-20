@@ -36,9 +36,9 @@ async function api(name,payload){
 }
 function draw(){
   if(!s.data)return
-  const expanded=$('.shares')?.open
+  const expanded=new Set([...root.querySelectorAll('.assetGroup[open]')].map(el=>el.dataset.kind))
   root.innerHTML=screen(s)
-  if(expanded&&$('.shares'))$('.shares').open=true
+  for(const el of root.querySelectorAll('.assetGroup'))el.open=expanded.has(el.dataset.kind)
 }
 function modal(title,html,onSubmit){
   modalSerial++;formSubmit=onSubmit

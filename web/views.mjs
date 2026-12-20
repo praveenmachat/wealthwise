@@ -53,8 +53,26 @@ function summary(s,month){
   return result
 }
 function assetRows(s,assets){
-  const stocks=assets.filter(a=>a.kind==='Stocks')
-  if(!stocks.length)return rows(s,assets,true)
+  if(!assets.length)return rows(s,assets,true)
+  const groups=new Map()
+  for(const a of assets){
+    if(!groups.has(a.kind))groups.set(a.kind,[])
+    groups.get(a.kind).push(a)
+  }
+  const labels={Bank:'Bank accounts',Deposit:'Deposits',Fund:'Funds',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Other:'Other assets'}
+  return [...groups].map(([kind,items])=>{
+    if(kind==='Stocks')return shareGroup(s,items)
+    const debt=['Loan','Credit card'].includes(kind)
+    const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
+    const symbol=({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Fund:'chart'})[kind]||'assets'
+    return `<details class="assetGroup" data-kind="${esc(kind)}"><summary class="row">
+      <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
+      <span class="grow"><b>${esc(labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
+      <strong>${s.mask?'••••':money(sum,s.currency)}</strong>${i('right',16)}</summary>
+      ${rows(s,items,true)}</details>`
+  }).join('')
+}
+function shareGroup(s,stocks){
   const fmt=n=>s.mask?'••••':money(n,s.currency)
   const positions=stocks.map(a=>{
     const h=a.holding,q=h?.quantity
@@ -65,7 +83,7 @@ function assetRows(s,assets){
   const total=positions.reduce((n,p)=>n+p.value,0)
   const invested=positions.every(p=>p.cost!==null)?positions.reduce((n,p)=>n+p.cost,0):null
   const gain=(v,c)=>s.mask?'••••':(v>=c?'+':'')+fmt(v-c)+(c>0?' ('+((v-c)/c*100).toFixed(2)+'%)':'')
-  const group=`<details class="shares"><summary class="row">
+  return `<details class="assetGroup shares" data-kind="Stocks"><summary class="row">
     <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>Shares</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
     <strong>${fmt(total)}</strong>${i('right',16)}</summary>
     ${invested===null?'':`<div class="shareTotals"><small>Invested · ${s.currency} ${fmt(invested)}</small><b>Gain / loss · ${gain(total,invested)}</b></div>`}
@@ -75,8 +93,6 @@ function assetRows(s,assets){
       ${q>0?`<small>${cost===null?'':'Avg '+fmt(cost/q)+' · '}Price ${fmt(value/q)}</small>`:''}</span>
       <span class="positionValue"><b>${fmt(value)}</b>${cost===null?'':`<small>${gain(value,cost)}</small>`}</span></button>`).join('')}
     </details>`
-  const index=assets.indexOf(stocks[0]),rest=assets.filter(a=>a.kind!=='Stocks')
-  return (index?rows(s,rest.slice(0,index),true):'')+group+(rest.length>index?rows(s,rest.slice(index),true):'')
 }
 export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>

@@ -199,11 +199,15 @@ body.busy button{cursor:wait}
 .scanrow select{max-width:100%}
 @media(max-width:420px){.title .secondary{padding-inline:10px;font-size:13px}}
 
-.shares summary{display:flex;align-items:center;cursor:pointer;list-style:none}
-.shares summary::-webkit-details-marker{display:none}
-.shares summary>svg{display:block;flex-shrink:0}
-.shares[open] summary>svg{transform:rotate(90deg)}
+.assetGroup summary{display:flex;align-items:center;cursor:pointer;list-style:none}
+.assetGroup summary::-webkit-details-marker{display:none}
+.assetGroup summary>svg{display:block;flex-shrink:0}
+.assetGroup[open] summary>svg{transform:rotate(90deg)}
 .shareTotals{background:#f1f7f4;padding:13px;border-radius:12px;display:grid;gap:5px;font-size:14px}
 .shares .position{padding:12px 6px;font-size:14px}
 .positionValue{text-align:right;max-width:46%;overflow-wrap:anywhere}
 .positionValue small,.position .grow small{display:block;margin-top:4px;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
+
+.assetGroup[open]>summary{background:#f1f7f4;border-radius:10px;padding-inline:8px}
+.assetGroup>button.row{padding-inline:12px}
+.assetGroup>summary:focus-visible{outline:2px solid #157864}

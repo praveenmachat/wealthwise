@@ -58,10 +58,10 @@ test('dashboard reports currency-specific net worth, six months of activity and 
 
 test('asset values and cash flow summaries include linked transactions and support INR formatting', () => {
   const assets = render({ tab: 'assets' })
-  assert.deepEqual(contents(assets, '.row b'), ['Current & savings', 'Card'])
+  assert.deepEqual(contents(assets, 'button.row b'), ['Current & savings', 'Card'])
   assert.deepEqual(contents(assets, '.stats strong'), ['2,500.00', '213.15', '2,286.85'])
-  assert.deepEqual(contents(assets, '.row strong'), ['2,500.00', '213.15'])
-  assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), '.row strong'), ['1,23,456.50'])
+  assert.deepEqual(contents(assets, 'button.row strong'), ['2,500.00', '213.15'])
+  assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), 'button.row strong'), ['1,23,456.50'])
   const flow = render({ tab: 'flow' })
   assert.deepEqual(contents(flow, '.stats strong'), ['2,000.00', '88.15', '1,911.85'])
   assert.deepEqual(contents(render({ tab: 'flow', currency: 'INR' }), '#results .row b'), ['India purchase'])
@@ -98,9 +98,9 @@ test('converts all accounts and activity in both directions without changing ori
   const s=state({fx})
   const before=JSON.stringify(s.data)
   assert.match(dom(screen(s)).querySelector('.amount').textContent,/AED 7,225\.11/)
-  assert.deepEqual(contents(render({fx,tab:'assets'}),'.row strong'),['2,500.00','213.15','4,938.26'])
+  assert.deepEqual(contents(render({fx,tab:'assets'}),'button.row strong'),['2,500.00','213.15','4,938.26'])
   assert.deepEqual(contents(render({fx,tab:'flow'}),'.stats strong'),['2,000.00','92.15','1,907.85'])
-  assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'.row strong'),['62,500.00','5,328.75','1,23,456.50'])
+  assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'button.row strong'),['62,500.00','5,328.75','1,23,456.50'])
   assert.equal(JSON.stringify(s.data),before)
 })
 
@@ -112,4 +112,14 @@ test('shares collapse into one converted total with editable holdings and masked
  assert.equal(doc.querySelectorAll('.shares button[data-act="asset"]').length,2)
  assert.match(doc.querySelector('.shares').textContent,/Avg 8.00 · Price 10.00/)
  assert.doesNotMatch(dom(screen({...s,mask:true})).querySelector('.shares').textContent,/170.00|10.00|25.00%/)
+})
+
+test('all categories collapse and include linked account activity without duplicating balances',()=>{
+ const s=state({tab:'assets'})
+ s.data.assets.push({...s.data.assets[0],id:randomUUID(),name:'Second bank',value:20})
+ const doc=dom(screen(s))
+ assert.deepEqual(contents(doc,'summary b'),['Bank accounts','Credit cards'])
+ assert.deepEqual(contents(doc,'summary strong'),['2,520.00','213.15'])
+ assert.equal(doc.querySelectorAll('details[open]').length,0)
+ assert.equal(doc.querySelectorAll('details button[data-act="asset"]').length,3)
 })
