@@ -46,7 +46,7 @@ export function rows(s,items,asset=false){
     const incoming=it.type==='income'
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
-    const sub=asset?it.kind+(it.last4?' · ••'+it.last4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
+    const sub=asset?it.kind+(it.last4?' · ••'+it.last4:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small></span>

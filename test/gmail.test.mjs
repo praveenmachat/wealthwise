@@ -175,3 +175,11 @@ test('The browser endpoint refuses unauthenticated Gmail actions', async t => {
   assert.equal(response.status, 401)
   assert.equal(response.headers.get('Cache-Control'), 'no-store')
 })
+
+test('verified debit card purchases link to the associated bank account',()=>{
+ const data=workspace()
+ data.assets[0].last4='5678'
+ data.assets[0].debitLast4='1234'
+ assert.equal(ingest(data,conn,message()),'posted')
+ assert.equal(data.transactions[0].assetId,'first')
+})

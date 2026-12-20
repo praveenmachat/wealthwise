@@ -85,6 +85,7 @@ function assetForm(a){
     <div class="pair">${select('kind','Type',kinds,a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
+    ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
     const item={...f,id:a?.id||id(),value:Number(f.value),last4:f.last4||''}
@@ -96,6 +97,7 @@ function assetHint(){
   const el=$('#assetForm').elements,kind=el.kind.value
   const link=['Bank','Credit card','Cash'].includes(kind)
   $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Amount owed':'Current value'
+  el.debitLast4.parentElement.hidden=el.debitLast4.disabled=kind!=='Bank'
   el.last4.disabled=!['Bank','Credit card'].includes(kind)
   el.last4.parentElement.hidden=el.last4.disabled
   $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':'Enter a positive amount. You can edit the value as it changes.'

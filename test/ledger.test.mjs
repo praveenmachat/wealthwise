@@ -159,3 +159,10 @@ test('reject unsupported links, extra fields, malformed money, IDs and calendar 
   for (const action of [null, [], { op: 'reset' }, { op: 'asset' }, { op: 'transaction', item: tx(), data: {} }])
     assert.throws(() => apply(data, action), { status: 400 })
 })
+
+test('debit card and account alerts use one bank balance',()=>{
+ const bank=asset({debitLast4:'5678'})
+ const data=addAsset(emptyState(),bank)
+ for(const last4 of ['0007','5678'])assert.equal(matchAsset(data,{last4,currency:'AED'}).id,bank.id)
+ assert.equal(balance(addTx(data,tx({assetId:bank.id})),bank),90)
+})

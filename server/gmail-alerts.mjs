@@ -77,10 +77,10 @@ export function ingest(data, connection, mail) {
   if (/\b(?:summary|statement|prior payment|reversal|reversed|promotional|reminder|credit card bill|offer|invoice|refund|chargeback|requested|dispute|disputed)\b/i.test(subject || ''))
     warnings.push('Check the alert before recording this transaction.')
   const matches = last4 ? data.assets.filter(a => ['Bank', 'Credit card'].includes(a.kind)
-    && a.last4 === last4 && a.currency === currency) : []
+    && (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency === currency) : []
   const assetId = matches.length === 1 ? matches[0].id : null
   if (matches.length > 1) warnings.push('Multiple accounts match this alert. Choose the correct account.')
-  if (last4 && !assetId && data.assets.some(a => a.last4 === last4 && a.currency !== currency))
+  if (last4 && !assetId && data.assets.some(a => (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency !== currency))
     warnings.push('Check the account currency.')
   if (date && Date.parse(today) - Date.parse(date) > 7 * 86400000)
     warnings.push('The transaction date is over a week before the alert.')

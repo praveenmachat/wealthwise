@@ -104,7 +104,7 @@ export function totals(data, code, month) {
 export function matchAsset(data, alert) {
   if (typeof alert?.last4 !== 'string' || !/^\d{4}$/.test(alert.last4)) return null
   const matches = data.assets.filter(asset => ['Bank', 'Credit card'].includes(asset.kind)
-    && asset.currency === alert.currency && asset.last4 === alert.last4)
+    && asset.currency === alert.currency && (asset.last4 === alert.last4 || (asset.kind === 'Bank' && asset.debitLast4 === alert.last4)))
   return matches.length === 1 ? matches[0] : null
 }
 
@@ -130,18 +130,20 @@ export function warningsFor(data, item, reportedBalance = null) {
 }
 
 function assetRecord(data, input) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0, 'Enter a nonnegative value. Enter debts as positive amounts owed.')
   const last4 = input.last4 ?? ''
   check(typeof last4 === 'string' && /^(?:\d{4})?$/.test(last4), 'Enter the last four digits or leave them blank.')
   const old = data.assets.find(a => a.id === id)
+  const debitLast4 = kind === 'Bank' ? input.debitLast4 ?? old?.debitLast4 ?? '' : ''
+  check(typeof debitLast4 === 'string' && /^(?:\d{4})?$/.test(debitLast4), 'Enter the last four debit card digits or leave them blank.')
   if (old && (old.kind !== kind || old.currency !== code)) {
     check(!data.transactions.some(t => t.assetId === id) && !data.reviews.some(t => t.assetId === id),
       'Unlink transactions and review pending alerts before changing this account type or currency.')
   }
-  return { id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4 }
+  return { id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
