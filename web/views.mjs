@@ -104,7 +104,7 @@ export function screen(s){
   return `<header><div class="wrap head">${brand}<nav>${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
     <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button aria-label="Account and settings" data-act="profile" class="avatar">${i('user',22)}</button></div></div></header>
     <main class="wrap"><div class="title"><h1>${tab[1]}</h1><div class="line">
-    ${asset?'':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
+    ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     ${home?`<div class="grid first">${worth(s,t,fmt)}${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
     ${asset?'':imports(s)}

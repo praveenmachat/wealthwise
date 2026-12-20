@@ -133,7 +133,7 @@ function assetRecord(data, input) {
   fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
-  check(cents(input.value) >= 0, 'Enter a nonnegative value. Enter debts as positive amounts owed.')
+  check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
   const last4 = input.last4 ?? ''
   check(typeof last4 === 'string' && /^(?:\d{4})?$/.test(last4), 'Enter the last four digits or leave them blank.')
   const old = data.assets.find(a => a.id === id)
@@ -176,6 +176,31 @@ function remove(records, id) {
 }
 
 export function apply(data, action) {
+  if (action?.op === 'snapshot') {
+    check(Array.isArray(action.rows) && action.rows.length && action.rows.length<=15,'Select at least one asset.')
+    const used=new Set()
+    return action.rows.reduce((current,row)=>{
+      const target=uuid(row.id)
+      check(!used.has(target),'Two rows refer to the same asset. Skip one or correct the match.')
+      used.add(target)
+      const prior=current.assets.find(a=>a.id===target)
+      const desired=cents(row.value)
+      if(row.create===true){
+        check(!prior,'This asset already exists.')
+        const {create,...fields}=row
+        const item=assetRecord(current,fields)
+        check(!current.assets.some(a=>a.kind===item.kind && a.currency===item.currency &&
+          (item.last4 ? item.last4===a.last4 && a.name.toLowerCase()===item.name.toLowerCase() : a.name.toLowerCase()===item.name.toLowerCase())),
+          'This asset already exists. Select it to update or use a distinct name.')
+        return {...current,assets:[item,...current.assets]}
+      }
+      check(prior&&prior.currency===row.currency&&prior.kind===row.kind,'Check the account type and currency.')
+      const basis=add(cents(prior.value),desired-cents(balance(current,prior)))/100
+      cents(basis)
+      check(basis>=0||accounts.includes(prior.kind),'Enter a nonnegative current value.')
+      return {...current,assets:current.assets.map(a=>a.id===target?{...a,value:basis}:a)}
+    },data)
+  }
   if (action?.op === 'asset') {
     fields(action, ['op', 'item', 'confirmed'])
     return { ...data, assets: upsert(data.assets, assetRecord(data, action.item)) }

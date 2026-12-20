@@ -1,4 +1,5 @@
-import {kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
+import {drafts,matchDraft} from './asset-scan.mjs'
+import {balance,kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
 import {esc,options,login,screen,rows,filtered,tool,today,shift,money} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
@@ -66,13 +67,14 @@ async function save(action){
   apply(s.data,action)
   const row=await api('ledger',{revision:s.revision,action})
   Object.assign(s,row)
+  if(action.op==='snapshot')s.currency=action.rows[0].currency
   if(action.item){
     s.currency=action.item.currency
     if(action.item.date)s.month=action.item.date.slice(0,7)
     s.q='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -98,8 +100,9 @@ function assetHint(){
   const link=['Bank','Credit card','Cash'].includes(kind)
   $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Amount owed':'Current value'
   el.debitLast4.parentElement.hidden=el.debitLast4.disabled=kind!=='Bank'
-  el.last4.disabled=!['Bank','Credit card'].includes(kind)
+  el.last4.disabled=false
   el.last4.parentElement.hidden=el.last4.disabled
+  el.value.min=link&&Number(el.value.defaultValue)<0?el.value.defaultValue:'0'
   $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':'Enter a positive amount. You can edit the value as it changes.'
 }
 const groups={income:['Salary','Interest','Business','Dividend','Refund','Rental income','Other income'],
@@ -148,8 +151,57 @@ function smsForm(){
     <small>The original message stays on this device. Do not paste a PIN or verification code.</small>
     ${btn('Review transaction')}</form>`,f=>parseText(f.message,'sms'))
 }
+function reviewAssets(text){
+  const entries=drafts(text,s.currency)
+  const fields=entries.map((d,j)=>{
+    const match=matchDraft(s.data.assets,d)
+    const choices=[['','Choose an action'],['new','Add new asset'],...s.data.assets.map(a=>[a.id,'Update · '+a.name+' '+(a.last4||'')+' ('+a.currency+')']),['skip','Skip this row']]
+    const canAdd=d.name&&d.last4&&!s.data.assets.some(a=>a.last4===d.last4)
+    return `<fieldset class="scanrow"><legend>Asset ${j+1}</legend>
+      ${select('target'+j,'Save as',choices,match||(canAdd?'new':''))}
+      <small class="prior"></small>
+      <div class="pair">${select('kind'+j,'Type',kinds,d.kind)}${select('code'+j,'Currency',currencies,d.currency)}</div>
+      ${input('name'+j,'Name',d.name,'maxlength="120"')}
+      ${input('digits'+j,'Last 4 digits (optional)',d.last4,'maxlength="4" pattern="[0-9]{4}" inputmode="numeric"')}
+      ${input('amount'+j,'Current value or amount owed',d.value??'',amount)}
+      ${d.note?`<small>${esc(d.note)}</small>`:''}</fieldset>`
+  }).join('')
+  modal('Review assets',`<form id="snapshots"><small>Check the account and value. Updates adjust today’s balance without adding income or expenses.</small>${fields}${btn('Save assets')}</form>`,async values=>{
+    const rows=[]
+    entries.forEach((d,j)=>{
+      const key=values['target'+j]
+      if(key==='skip')return
+      const old=s.data.assets.find(a=>a.id===key)
+      const value=Number(values['amount'+j])
+      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,kind:values['kind'+j],currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value})
+    })
+    await save({op:'snapshot',rows})
+  })
+  const els=$('#snapshots').elements
+  entries.forEach((d,j)=>{
+    const target=els['target'+j]
+    target.required=true
+    const group=target.closest('fieldset'), prior=group.querySelector('.prior')
+    const refresh=()=>{
+      const a=s.data.assets.find(a=>a.id===target.value)
+      prior.textContent=a?'Current '+a.currency+' '+money(balance(s.data,a),a.currency)+' → replace with the value below.':target.value==='new'?'A separate asset will be created.':target.value==='skip'?'This row will be ignored.':'No unique match. Select an existing asset or add one.'
+      for(const prefix of ['name','digits','kind','code']){
+        const el=els[prefix+j]
+        el.disabled=!!a||target.value==='skip'
+        el.parentElement.hidden=el.disabled
+      }
+      els['name'+j].required=true
+      els['amount'+j].disabled=target.value==='skip'
+      els['amount'+j].min=a&&['Bank','Cash','Credit card'].includes(a.kind)?'-9999999999999':'0'
+      if(a&&a.currency!==d.currency)prior.textContent+=' Different currency detected. Verify the amount.'
+    }
+    target.onchange=refresh
+    refresh()
+  })
+  sheet.scrollTop=0
+}
 function imageForm(){
-  modal('Scan image',`<div id="drop" tabindex="0">${icon('image',36)}<b>Paste a screenshot or receipt</b><small>Or choose a PNG, JPEG or WebP up to 12 MB.</small><label class="primary file">Choose image<input id="file" type="file" accept="image/png,image/jpeg,image/webp"></label>
+  modal(s.tab==='assets'?'Scan asset':'Scan image',`<div id="drop" tabindex="0">${icon('image',36)}<b>${s.tab==='assets'?'Paste an asset or balance screenshot':'Paste a screenshot or receipt'}</b><small>Or choose a PNG, JPEG or WebP up to 12 MB.</small><label class="primary file">Choose image<input id="file" type="file" accept="image/png,image/jpeg,image/webp"></label>
     ${navigator.clipboard?.read?btn('Paste from clipboard','clipboard','textbtn'):''}</div>
     <p id="progress" role="status">English text is read on your device. The image is never uploaded.</p>`)
 }
@@ -158,7 +210,7 @@ async function scan(file){
   const serial=modalSerial
   const progress=$('#progress')
   const text=await readImage(file,p=>progress.textContent='Reading image… '+Math.round(p*100)+'%')
-  if(sheet.open&&modalSerial===serial)parseText(text,'image')
+  if(sheet.open&&modalSerial===serial){if(s.tab==='assets')reviewAssets(text);else parseText(text,'image')}
 }
 function gmailForm(){
   const m=s.mail||{}

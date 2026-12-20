@@ -193,3 +193,8 @@ body.busy button{cursor:wait}
  .imports button{font-size:12px}.stats small{font-size:11px}.legend .dot{display:none}
 }
 @media(display-mode: standalone){.install,footer{display:none}header{padding-top:env(safe-area-inset-top)}}
+
+.scanrow{display:grid;gap:12px;border:1px solid var(--border);border-radius:15px;padding:14px;min-width:0;margin:0}
+.scanrow legend{font-weight:800;padding:0 6px}
+.scanrow select{max-width:100%}
+@media(max-width:420px){.title .secondary{padding-inline:10px;font-size:13px}}
