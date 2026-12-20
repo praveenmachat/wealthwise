@@ -66,7 +66,7 @@ function nameFrom(text, type, receipt) {
 
 const categories = [
   ['Groceries', /grocery|groceries|hypermarket|supermarket|carrefour|lulu|spinneys|waitrose|bigbasket|blinkit/],
-  ['Dining', /restaurant|cafe|coffee|burger|pizza|talabat|zomato|swiggy|deliveroo|starbucks|mcdonald|\bkfc\b/],
+  ['Dining', /restaur|cafe|coffee|burger|pizza|talabat|zomato|swiggy|deliveroo|starbucks|mcdonald|\bkfc\b/],
   ['Transport', /taxi|uber|careem|metro|(?:^|\W)(?:rta|enoc|adnoc|eppco)(?:\W|$)|fuel|petrol|salik|parking/],
   ['Shopping', /amazon|noon|flipkart|mall|store|myntra/],
   ['Bills', /electric|water bill|internet|dewa|etisalat|utility|telecom|broadband/],
@@ -127,7 +127,9 @@ export function parseAlert(text, { today = iso(new Date()), currency = 'AED', so
   if (!dates.size) warnings.push('No date found. Confirm the suggested date.')
   else if (!date || date > today) warnings.push('Check the transaction date.')
   const credit = /\b(?:credited|refunded|(?:payment|salary|credit) (?:of .{1,60} )?(?:has been )?received|received (?:a payment|AED|INR|USD|GBP|EUR|Rs|(?:in|into) (?:your )?(?:account|a\/?c)))\b/i.test(flat)
-  const debit = /\b(?:debited|spent|paid|charged|withdrawn|deducted|purchased|you (?:have )?used your (?:\w+ ){0,3}card|(?:card|ending(?: with| in)?|x+|\*+) ?[\d*x -]{0,24}(?:(?:was|has been) )?used|purchase (?:of .{1,36} )?(?:(?:was|has been) )?(?:made|successful|completed)|purchase of .{1,36} (?:with|using|on) (?:your )?(?:\w+ ){0,3}card)\b/i.test(flat)
+  const initiated = /\bpurchase transaction has been initiated on\b/i.test(flat)
+  if (initiated) warnings.push('This purchase was initiated. Confirm it went through before saving.')
+  const debit = initiated || /\b(?:debited|spent|paid|charged|withdrawn|deducted|purchased|you (?:have )?used your (?:\w+ ){0,3}card|(?:card|ending(?: with| in)?|x+|\*+) ?[\d*x -]{0,24}(?:(?:was|has been) )?used|purchase (?:of .{1,36} )?(?:(?:was|has been) )?(?:made|successful|completed)|purchase of .{1,36} (?:with|using|on) (?:your )?(?:\w+ ){0,3}card)\b/i.test(flat)
     || /\bsent .{1,32} from (?:your )?(?:hdfc (?:bank )?)?(?:a\/?c|account)\b/i.test(flat)
   const type = credit !== debit ? (credit ? 'income' : 'expense') : total && !credit ? 'expense' : null
   if (!type) warnings.push('Choose income or expense.')
@@ -143,7 +145,8 @@ export function parseAlert(text, { today = iso(new Date()), currency = 'AED', so
 
   const last4 = withoutDates.match(/\b(?:card|a\/?c|acct|account|ending)(?: number| no\.?| ending| in| with){0,3}[\d\s:x*-]{0,24}(\d{4})(?![\d*-]|\s+[\d*x])/i)?.[1]
     || withoutDates.match(/(?:x{2,}|\*{2,})\s*(\d{4})(?![\d*-]|\s+[\d*x])/i)?.[1] || null
-  const name = nameFrom(entry, type, total)
+  const purchaseAt = initiated && body.match(/\bcard amount\s+(?:AED|INR|USD|EUR|GBP)\s*[\d.,]+\s+to\s+(.{2,48}?)\s+available (?:cash|credit) limit\b/i)
+  const name = nameFrom(purchaseAt ? 'Merchant: ' + purchaseAt[1] : entry, type, total)
   let category = 'Other expense'
   if (type === 'income') category = /\bsalary|payroll\b/i.test(flat) ? 'Salary' : /\brefund/i.test(flat) ? 'Refund'
     : /\binterest\b/i.test(flat) ? 'Interest' : /\bbusiness\b/i.test(flat) ? 'Business' : 'Other income'

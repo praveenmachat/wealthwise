@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "build": "node scripts/icons.mjs && node scripts/ocr-build.mjs"
+    "build": "node scripts/icons.mjs && node scripts/ocr-build.mjs && node scripts/verify-store.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "11.1.15",

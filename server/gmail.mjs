@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { required, error, seal, unseal, load, commit } from './core.mjs'
+import { env, required, error, seal, unseal, load, commit } from './core.mjs'
 import { ingest, messageKey, selectedSenders } from './gmail-alerts.mjs'
 import { ownerId, ownerEmail } from './login.mjs'
 import { savePending, consumePending, saveConnection, getConnection, patchConnection, disconnectConnection } from './storage.mjs'
@@ -70,7 +70,7 @@ export async function finish(code, state, cookie) {
 export async function status(userId, message) {
   const row = await getConnection(userId)
   return {
-    connected: !!row, email: row?.email || null, senders: row?.senders || [], auto: !!row?.auto,
+    connected: !!row, email: row?.email || null, senders: row?.senders || selectedSenders(env("BANK_SENDERS")?.split(",")) || [], auto: !!row?.auto,
     lastSync: row?.last_sync || null, lastError: row?.last_error || null, hasMore: !!row?.page_token, message
   }
 }

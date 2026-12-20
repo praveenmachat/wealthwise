@@ -177,3 +177,21 @@ test('do not post future or negated activity, residual balances or offers', () =
     'You paid INR 1000 for investment in a fixed deposit on 17 Dec 2026.'
   ]) assert.notEqual(read(text).confidence, 'high', text)
 })
+
+test('card authorization identifies the merchant and amount but never auto-posts', () => {
+  const draft = read('Credit Card Transaction. Dear Customer, a Purchase transaction has been initiated on 19-DEC-2026 17:45 with the following details. From 123456XXXXXX2345 Credit Card Amount AED 65.40 To GARDEN RESTAURANT Available cash limit 2,000.00 Available credit limit 5,000.00')
+  assert.equal(draft.confidence, 'review')
+  assert.equal(draft.type, 'expense')
+  assert.equal(draft.amount, 65.40)
+  assert.equal(draft.title, 'GARDEN RESTAURANT')
+  assert.equal(draft.last4, '2345')
+  assert.equal(draft.category, 'Dining')
+})
+test('single bank credit with transaction details reads the date and masked digits', () => {
+  const draft = read('Dear Customer, Rs.1000.00 has been successfully credited to your bank account ending in 1234. Transaction Details: a. Date: 19-12-26 b. Sender: SAMPLE. UPI Reference No.: 000000000001')
+  assert.equal(draft.type, 'income')
+  assert.equal(draft.amount, 1000)
+  assert.equal(draft.currency, 'INR')
+  assert.equal(draft.date, '2026-12-19')
+  assert.equal(draft.last4, '1234')
+})
