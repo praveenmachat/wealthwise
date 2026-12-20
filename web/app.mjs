@@ -57,9 +57,30 @@ async function run(fn){
     }else notify(e.message)
   }finally{busy=false;document.body.classList.remove('busy')}
 }
+function validFx(fx){
+  return /^\d{4}-\d\d-\d\d$/.test(fx?.date)&&currencies.every(c=>Number.isFinite(fx.rates?.[c])&&fx.rates[c]>0)
+}
+try{
+  const preferred=localStorage.getItem('ww-display')
+  if(currencies.includes(preferred))s.currency=preferred
+  const fx=JSON.parse(localStorage.getItem('ww-fx'))
+  if(validFx(fx)){s.fx=fx;s.cachedFx=true}
+}catch{}
+async function refreshFx(){
+  s.loadingFx=true
+  try{
+    const response=await fetch('/api/rates',{signal:AbortSignal.timeout(9000)})
+    const fx=await response.json()
+    if(!response.ok||!validFx(fx))throw Error()
+    s.fx=fx;s.cachedFx=false
+    try{localStorage.setItem('ww-fx',JSON.stringify(fx))}catch{}
+  }catch{s.cachedFx=true}
+  finally{s.loadingFx=false;draw()}
+}
 async function reload(){
   const row=await api('ledger')
   Object.assign(s,row)
+  void refreshFx()
   draw()
   try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){if(e.status!==401)notify('Gmail settings are temporarily unavailable.')}
 }
@@ -67,9 +88,7 @@ async function save(action){
   apply(s.data,action)
   const row=await api('ledger',{revision:s.revision,action})
   Object.assign(s,row)
-  if(action.op==='snapshot')s.currency=action.rows[0].currency
   if(action.item){
-    s.currency=action.item.currency
     if(action.item.date)s.month=action.item.date.slice(0,7)
     s.q='';s.filter=''
   }
@@ -293,7 +312,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   const el=e.target
   if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
-  if(el.id==='currency'){s.currency=el.value;draw()}
+  if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
   if(el.id==='filter'){s.filter=el.value;draw()}
   if(el.name==='kind')assetHint()
   if(el.form?.id==='entryForm'){

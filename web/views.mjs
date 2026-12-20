@@ -39,6 +39,19 @@ export function login(reason=''){
     </div></section></main>`
 }
 
+function convert(s,value,from){
+  return from===s.currency?value:value*s.fx.rates[s.currency]/s.fx.rates[from]
+}
+function summary(s,month){
+  if(!s.fx)return totals(s.data,s.currency,month)
+  const result={assets:0,liabilities:0,income:0,expense:0}
+  for(const code of currencies){
+    const part=totals(s.data,code,month)
+    for(const key in result)result[key]+=convert(s,part[key],code)
+  }
+  result.net=result.assets-result.liabilities
+  return result
+}
 export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
     <button data-act="${asset?'asset':'entry'}" class="textbtn">${asset?'Add an asset':'Add a transaction'} ${i('right',16)}</button></div>`
@@ -50,7 +63,7 @@ export function rows(s,items,asset=false){
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small></span>
-      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(asset?balance(s.data,it):it.amount,it.currency)}</strong>${i('right',15)}
+      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(convert(s,asset?balance(s.data,it):it.amount,it.currency),s.currency)}</strong>${i('right',15)}
     </button>`
   }).join('')
 }
@@ -61,7 +74,7 @@ function worth(s,t,fmt){
 }
 function trend(s,t,fmt){
   const periods=Array.from({length:6},(_,j)=>shift(s.month,j-5))
-  const stats=periods.map(m=>totals(s.data,s.currency,m))
+  const stats=periods.map(m=>summary(s,m))
   const max=Math.max(...stats.flatMap(t=>[t.income,t.expense]))
   return `<section class="card cash"><div class="line"><h2>Cash flow</h2><small>6 months · ${s.currency}</small></div>
     <div class="metrics"><div><small><span class="dot"></span>Income</small><b>${fmt(t.income)}</b></div>
@@ -74,7 +87,7 @@ function trend(s,t,fmt){
 function allocation(s,assets,fmt){
   const groups=new Map()
   for(const a of assets){
-    const v=balance(s.data,a)*(['Loan','Credit card'].includes(a.kind)?-1:1)
+    const v=convert(s,balance(s.data,a),a.currency)*(['Loan','Credit card'].includes(a.kind)?-1:1)
     if(v>0)groups.set(a.kind,(groups.get(a.kind)||0)+v)
   }
   const colors=['#157864','#ebb06c','#a294df','#6eb0d2','#abc567','#ee8c7e','#5b8099','#90785f','#7da589','#caa9bc']
@@ -90,20 +103,20 @@ function allocation(s,assets,fmt){
 function imports(s){
   return `<div class="imports">${[['sms','Paste SMS','Bank or credit card alert','mint'],['image','Scan image','Paste or upload a receipt','lilac'],['mail','Gmail sync',s.mail?.connected?'Connected · Every 15 min':'Connect bank alerts','peach']].map(([a,title,sub,color])=>`<button class="card" data-act="${a}"><span class="symbol ${color}">${i(a,22)}</span><span class="grow"><b>${title}</b><small>${sub}</small></span>${i('right',18)}</button>`).join('')}</div>`
 }
-export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&x.currency===s.currency).sort((a,b)=>b.date.localeCompare(a.date))
+export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&(s.fx||x.currency===s.currency)).sort((a,b)=>b.date.localeCompare(a.date))
 export function filtered(s){
   const q=s.q.trim().toLowerCase()
   return transactions(s).filter(t=>(!s.filter||s.filter===t.type)&&[t.title,t.category,t.source,s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
 }
 export function screen(s){
-  const t=totals(s.data,s.currency,s.month),assets=s.data.assets.filter(a=>a.currency===s.currency)
+  const t=summary(s,s.month),assets=s.data.assets.filter(a=>s.fx||a.currency===s.currency)
   const fmt=n=>s.mask?'••••':money(n,s.currency)
   const here=s.tab,home=here==='home',asset=here==='assets',n=s.data.reviews.length
   const tab=nav.find(l=>l[0]===here)
   const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Net cash flow',t.income-t.expense]]
   return `<header><div class="wrap head">${brand}<nav>${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
     <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button aria-label="Account and settings" data-act="profile" class="avatar">${i('user',22)}</button></div></div></header>
-    <main class="wrap"><div class="title"><h1>${tab[1]}</h1><div class="line">
+    <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
     ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     ${home?`<div class="grid first">${worth(s,t,fmt)}${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
@@ -114,5 +127,5 @@ export function screen(s){
     `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
       <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses']],s.filter)}</select></div>
       <div id="results">${rows(s,filtered(s))}</div></section>`}
-    <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} only <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
+    <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }

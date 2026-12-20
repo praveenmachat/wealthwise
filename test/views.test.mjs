@@ -92,3 +92,14 @@ test('login errors, imported titles and live search terms are rendered as text',
   assert.deepEqual(contents(doc, '#results .row b'), [text])
   assert.equal(doc.querySelector('[onerror]'), null)
 })
+
+test('converts all accounts and activity in both directions without changing original entries',()=>{
+  const fx={rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9},date:'2026-12-20'}
+  const s=state({fx})
+  const before=JSON.stringify(s.data)
+  assert.match(dom(screen(s)).querySelector('.amount').textContent,/AED 7,225\.11/)
+  assert.deepEqual(contents(render({fx,tab:'assets'}),'.row strong'),['2,500.00','213.15','4,938.26'])
+  assert.deepEqual(contents(render({fx,tab:'flow'}),'.stats strong'),['2,000.00','92.15','1,907.85'])
+  assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'.row strong'),['62,500.00','5,328.75','1,23,456.50'])
+  assert.equal(JSON.stringify(s.data),before)
+})
