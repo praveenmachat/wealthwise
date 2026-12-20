@@ -1,6 +1,6 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
 import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
-import {esc,options,login,screen,rows,filtered,tool,today,shift,money} from './views.mjs'
+import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -125,6 +125,7 @@ function assetForm(a){
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
     ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
+    ${sipDetails(s,a,true)}
     ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{

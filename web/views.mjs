@@ -52,6 +52,29 @@ function summary(s,month){
   result.net=result.assets-result.liabilities
   return result
 }
+export function nextSip(p,date=today()){
+  if(p.status!=='Active'||date>p.end)return null
+  if(date<=p.start)return p.start
+  const day=p.start.slice(-2),month=date.slice(0,7)
+  const next=(date.slice(-2)>day?shift(month,1):month)+'-'+day
+  return next<=p.end?next:null
+}
+function sipSummary(s,items){
+  const plans=items.flatMap(a=>(a.sips||[]).map(p=>({due:nextSip(p),amount:convert(s,p.amount,a.currency)}))).filter(p=>p.due)
+  if(!plans.length)return ''
+  const sum=plans.reduce((n,p)=>n+p.amount,0)
+  return `<div class="shareTotals"><b>${plans.length} active SIP${plans.length===1?'':'s'} · ${s.currency} ${s.mask?'••••':money(sum,s.currency)} monthly</b><small>Next scheduled date · ${plans.map(p=>p.due).sort()[0]}</small></div>`
+}
+export function sipDetails(s,a,native=false){
+  if(!a?.sips)return ''
+  return a.sips.map(p=>{
+    const code=native?a.currency:s.currency
+    const amount=s.mask?'••••':money(native?p.amount:convert(s,p.amount,a.currency),code)
+    const due=nextSip(p)
+    return `<small>${esc(p.status)} SIP · ${code} ${amount}/month${due?' · '+due:''}</small>`+
+      (native?`<small>Start ${esc(p.start)} · End ${esc(p.end)}${p.ceased?' · Ceased '+esc(p.ceased):''}</small>`:'')
+  }).join('')
+}
 function assetRows(s,assets){
   if(!assets.length)return rows(s,assets,true)
   const groups=new Map()
@@ -69,7 +92,7 @@ function assetRows(s,assets){
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
       <span class="grow"><b>${esc(labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
       <strong>${s.mask?'••••':money(sum,s.currency)}</strong>${i('right',16)}</summary>
-      ${rows(s,items,true)}</details>`
+      ${kind==='Fund'?sipSummary(s,items):''}${rows(s,items,true)}</details>`
   }).join('')
 }
 function shareGroup(s,stocks){
@@ -104,7 +127,7 @@ export function rows(s,items,asset=false){
     const sub=asset?it.kind+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
-      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small></span>
+      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it):''}</span>
       <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(convert(s,asset?balance(s.data,it):it.amount,it.currency),s.currency)}</strong>${i('right',15)}
     </button>`
   }).join('')

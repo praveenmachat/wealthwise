@@ -123,3 +123,17 @@ test('all categories collapse and include linked account activity without duplic
  assert.equal(doc.querySelectorAll('details[open]').length,0)
  assert.equal(doc.querySelectorAll('details button[data-act="asset"]').length,3)
 })
+
+test('monthly SIP totals exclude completed and cancelled plans and preserve holdings',async()=>{
+ const {nextSip}=await import('../web/views.mjs')
+ const {apply}=await import('../web/ledger.mjs')
+ const p={start:'2025-11-11',end:'2099-11-11',status:'Active',amount:1000}
+ assert.equal(nextSip(p,'2026-12-20'),'2027-01-11')
+ assert.equal(nextSip(p,'2026-12-11'),'2026-12-11')
+ const s=state({tab:'assets'})
+ const item={id:randomUUID(),kind:'Fund',currency:'AED',name:'Example',value:2300}
+ s.data.assets=[{...item,holding:{units:10},sips:[p,{...p,status:'Completed'},{...p,status:'Cancelled'}]}]
+ const doc=dom(screen(s))
+ assert.match(doc.querySelector('.shareTotals').textContent,/1,000.00 monthly/)
+ assert.deepEqual(apply(s.data,{op:'asset',item:{...item,last4:''}}).assets[0].sips,s.data.assets[0].sips)
+})
