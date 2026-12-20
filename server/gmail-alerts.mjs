@@ -1,0 +1,99 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { parseHTML } from 'linkedom'
+import { parseAlert } from '../web/parse.mjs'
+import { warningsFor } from '../web/ledger.mjs'
+
+// Strict address syntax also prevents additional search expressions in the query.
+export function selectedSenders(values) {
+  if (!Array.isArray(values) || !values.length || values.length > 10) return null
+  const senders = values.map(s => typeof s === 'string' ? s.trim().toLowerCase() : '')
+  if (!senders.every(s => s.length <= 254 && /^[a-z0-9][a-z0-9._%+-]{0,63}@(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}$/.test(s))) return null
+  return [...new Set(senders)]
+}
+
+// Gmail search may return aliases and substring matches. Verify the actual From,
+// then require both Gmail's DMARC pass and a matching DKIM signature.
+function verified(headers, senders) {
+  const from = headers.filter(h => h.name.toLowerCase() === 'from')
+  if (from.length !== 1) return false
+  const value = from[0].value.trim().toLowerCase()
+  const sender = value.match(/^[^<>@]*<([^<>]+)>$/)?.[1] || value
+  if (!senders.includes(sender)) return false
+  const result = headers.find(h => h.name.toLowerCase() === 'authentication-results')?.value.toLowerCase() || ''
+  if (!/^\s*mx\.google\.com\s*;/.test(result)) return false
+  const sections = result.split(';').slice(1)
+  const domain = sender.split('@')[1]
+  return sections.some(s => /^\s*dmarc=pass\b/.test(s) && s.match(/\bheader\.from=(\S+)/)?.[1] === domain)
+    && sections.some(s => /^\s*dkim=pass\b/.test(s) &&
+      (s.match(/\bheader\.d=(\S+)/)?.[1] || s.match(/\bheader\.i=[^\s@]*@(\S+)/)?.[1]) === domain)
+}
+
+function content(part, mime) {
+  if (part.filename || part.body?.attachmentId || part.headers?.some(h =>
+    /^content-disposition$/i.test(h.name) && /^\s*attachment\b/i.test(h.value))) return ''
+  if (part.mimeType === mime && part.body?.data) {
+    if (part.body.data.length > 700000) return ''
+    return Buffer.from(part.body.data, 'base64url').toString('utf8')
+  }
+  return (part.parts || []).map(p => content(p, mime)).filter(Boolean).join('\n')
+}
+
+function messageText(payload) {
+  const plain = content(payload, 'text/plain').trim()
+  if (plain) return plain
+  const html = content(payload, 'text/html')
+  if (!html || html.length > 500000) return ''
+  const { document } = parseHTML(html)
+  for (const node of document.querySelectorAll('script,style,head,template,noscript')) node.remove()
+  for (const node of document.querySelectorAll('td,th,tr,p,div,br')) node.append(' ')
+  return document.documentElement?.textContent || ''
+}
+
+export const messageKey = (mailbox, id) =>
+  createHash('sha256').update(mailbox.toLowerCase() + '\0' + id).digest('base64url')
+
+const dateInDubai = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' })
+
+// Mutate the private working copy only. The server saves processed keys, reviews
+// and transactions together using a single revision-checked commit.
+export function ingest(data, connection, mail) {
+  const key = messageKey(connection.email, mail.id)
+  if (data.processed.includes(key)) return 'skipped'
+  data.processed.push(key)
+  const timestamp = Number(mail.internalDate)
+  if (!Number.isFinite(timestamp) || timestamp < Date.parse(connection.scan_from)
+      || !mail.payload || !verified(mail.payload.headers || [], connection.senders)) return 'skipped'
+  const text = messageText(mail.payload)
+  if (!text.trim()) return 'skipped'
+  const today = dateInDubai.format(new Date(timestamp))
+  const subject = mail.payload.headers.find(h => h.name.toLowerCase() === 'subject')?.value
+  // OTPs and unsuccessful purchases may only be marked in the subject. Do not
+  // count repeated amounts there when extracting a completed purchase.
+  if (subject && parseAlert(subject + '\n' + text, { source: 'gmail', today }).confidence === 'ignore')
+    return 'skipped'
+  const alert = parseAlert(text, { source: 'gmail', today })
+  if (alert.confidence === 'ignore') return 'skipped'
+  const { warnings, last4, currency, type, amount, title, category, date, balance } = alert
+  if (/\b(?:summary|statement|prior payment|reversal|reversed|promotional|reminder|credit card bill|offer|invoice|refund|chargeback|requested|dispute|disputed)\b/i.test(subject || ''))
+    warnings.push('Check the alert before recording this transaction.')
+  const matches = last4 ? data.assets.filter(a => ['Bank', 'Credit card'].includes(a.kind)
+    && a.last4 === last4 && a.currency === currency) : []
+  const assetId = matches.length === 1 ? matches[0].id : null
+  if (matches.length > 1) warnings.push('Multiple accounts match this alert. Choose the correct account.')
+  if (last4 && !assetId && data.assets.some(a => a.last4 === last4 && a.currency !== currency))
+    warnings.push('Check the account currency.')
+  if (date && Date.parse(today) - Date.parse(date) > 7 * 86400000)
+    warnings.push('The transaction date is over a week before the alert.')
+  const item = { id: randomUUID(), source: 'gmail', assetId }
+  if (type && amount > 0 && date) {
+    warnings.push(...warningsFor(data, { ...item, date, type, amount, currency }, balance))
+    if (data.reviews.some(t => t.type === type && t.amount === amount && t.date === date && t.currency === currency))
+      warnings.push('A similar alert is waiting for review. Check for a duplicate.')
+  }
+  if (connection.auto && alert.confidence === 'high' && !warnings.length && type && amount > 0 && date) {
+    data.transactions.unshift({ ...item, type, title, category, amount, date, currency })
+    return 'posted'
+  }
+  data.reviews.unshift({ ...alert, ...item, confidence: 'review' })
+  return 'review'
+}

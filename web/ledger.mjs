@@ -1,0 +1,198 @@
+// Domain rules shared by the browser and the server. All numeric values crossing
+// the API are in major units. Only integer cents participate in arithmetic.
+export const currencies = Object.freeze(['AED', 'INR', 'USD', 'EUR', 'GBP'])
+export const kinds = Object.freeze(['Bank', 'Cash', 'Credit card', 'Loan', 'Stocks', 'Fund', 'Deposit', 'Property', 'Gold', 'Other'])
+const accounts = ['Bank', 'Cash', 'Credit card']
+const liabilities = ['Credit card', 'Loan']
+
+export function emptyState() {
+  return { assets: [], transactions: [], reviews: [], processed: [] }
+}
+
+function check(valid, message) {
+  if (!valid) throw Object.assign(new Error(message), { status: 400 })
+}
+
+function fields(obj, keys) {
+  check(obj && typeof obj === 'object' && !Array.isArray(obj)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(obj))
+    && Object.keys(obj).every(key => keys.includes(key)), 'Unexpected fields in this update.')
+}
+
+function uuid(value) {
+  check(typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value), 'Invalid record ID.')
+  return value.toLowerCase()
+}
+
+function label(value, type, max = 120) {
+  check(typeof value === 'string' && value.trim() && value.trim().length <= max
+    && !/[<>\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value),
+  'Enter a valid ' + type + ' of up to ' + max + ' characters.')
+  return value.trim()
+}
+
+function currency(value) {
+  check(currencies.includes(value), 'Select a supported currency.')
+  return value
+}
+
+function validDate(value) {
+  if (typeof value !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+function cents(value) {
+  check(Number.isFinite(value) && Math.abs(value) < 1e13 && Math.round(value * 100) / 100 === value,
+    'Enter a valid amount below 10 trillion with no more than two decimal places.')
+  return Math.round(value * 100)
+}
+
+function add(a, b) {
+  const sum = a + b
+  check(Number.isSafeInteger(sum) && Math.round((sum / 100) * 100) === sum,
+    'This total is too large to represent accurately.')
+  return sum
+}
+
+const delta = tx => tx.type === 'income' ? cents(tx.amount) : -cents(tx.amount)
+const opening = asset => liabilities.includes(asset.kind) ? -cents(asset.value) : cents(asset.value)
+
+function accountCents(data, asset, replacement = null) {
+  let value = opening(asset)
+  if (!accounts.includes(asset.kind)) return value
+  for (const tx of data.transactions) {
+    if (tx.assetId !== asset.id || tx.currency !== asset.currency) continue
+    // Compare an alert to the balance on that day. Editing replaces the old
+    // entry, even when it moves to a different date or account.
+    if (replacement && (tx.id === replacement.id || tx.date > replacement.date)) continue
+    value = add(value, delta(tx))
+  }
+  return replacement ? add(value, delta(replacement)) : value
+}
+
+// Debt is displayed as a positive amount owed. A card purchase increases debt.
+export function balance(data, asset) {
+  const value = accountCents(data, asset)
+  return (liabilities.includes(asset.kind) ? -value : value) / 100 || 0
+}
+
+export function totals(data, code, month) {
+  currency(code)
+  check(typeof month === 'string' && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(month), 'Select a valid month.')
+  const positions = new Map()
+  let income = 0, expense = 0, assets = 0, debt = 0
+  for (const asset of data.assets) {
+    if (asset.currency === code) positions.set(asset.id, { value: opening(asset), linked: accounts.includes(asset.kind) })
+  }
+  for (const tx of data.transactions) {
+    if (tx.currency !== code) continue
+    const position = positions.get(tx.assetId)
+    if (position?.linked) position.value = add(position.value, delta(tx))
+    if (tx.date.slice(0, 7) !== month) continue
+    if (tx.type === 'income') income = add(income, cents(tx.amount))
+    else expense = add(expense, cents(tx.amount))
+  }
+  // An overdrawn bank account is debt. A card credit is an asset.
+  for (const { value } of positions.values()) {
+    if (value < 0) debt = add(debt, -value)
+    else assets = add(assets, value)
+  }
+  return { assets: assets / 100, liabilities: debt / 100, net: add(assets, -debt) / 100, income: income / 100, expense: expense / 100 }
+}
+
+export function matchAsset(data, alert) {
+  if (typeof alert?.last4 !== 'string' || !/^\d{4}$/.test(alert.last4)) return null
+  const matches = data.assets.filter(asset => ['Bank', 'Credit card'].includes(asset.kind)
+    && asset.currency === alert.currency && asset.last4 === alert.last4)
+  return matches.length === 1 ? matches[0] : null
+}
+
+export function warningsFor(data, item, reportedBalance = null) {
+  const warnings = []
+  if (data.transactions.some(t => t.id !== item.id && t.date === item.date && t.type === item.type
+    && t.currency === item.currency && t.amount === item.amount)) {
+    warnings.push('A similar transaction already exists. Check for a duplicate before saving.')
+  }
+  if (reportedBalance != null) {
+    const reported = cents(reportedBalance)
+    const bank = data.assets.find(a => a.kind === 'Bank' && a.id === item.assetId && a.currency === item.currency)
+    if (bank) {
+      const expected = accountCents(data, bank, item)
+      if (reported !== expected) {
+        const money = value => item.currency + ' ' + (value / 100).toFixed(2)
+        warnings.push('The reported balance of ' + money(reported) + ' differs from the expected ' + money(expected)
+          + ' by ' + money(Math.abs(add(reported, -expected))) + '. Check for missing entries. Saving will only record this transaction.')
+      }
+    }
+  }
+  return warnings
+}
+
+function assetRecord(data, input) {
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4'])
+  const id = uuid(input.id), code = currency(input.currency), kind = input.kind
+  check(kinds.includes(kind), 'Select an asset type.')
+  check(cents(input.value) >= 0, 'Enter a nonnegative value. Enter debts as positive amounts owed.')
+  const last4 = input.last4 ?? ''
+  check(typeof last4 === 'string' && /^(?:\d{4})?$/.test(last4), 'Enter the last four digits or leave them blank.')
+  const old = data.assets.find(a => a.id === id)
+  if (old && (old.kind !== kind || old.currency !== code)) {
+    check(!data.transactions.some(t => t.assetId === id) && !data.reviews.some(t => t.assetId === id),
+      'Unlink transactions and review pending alerts before changing this account type or currency.')
+  }
+  return { id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4 }
+}
+
+function transactionRecord(data, input) {
+  fields(input, ['id', 'type', 'title', 'category', 'amount', 'date', 'currency', 'assetId', 'source'])
+  const id = uuid(input.id), code = currency(input.currency)
+  const assetId = input.assetId == null ? null : uuid(input.assetId)
+  check(['income', 'expense'].includes(input.type), 'Choose income or expense.')
+  check(['gmail', 'manual', 'sms', 'image'].includes(input.source), 'Invalid transaction source.')
+  check(validDate(input.date), 'Enter a valid calendar date.')
+  check(cents(input.amount) > 0, 'Enter a transaction amount greater than zero.')
+  if (assetId) {
+    const account = data.assets.find(a => a.id === assetId)
+    check(account && accounts.includes(account.kind), 'Select a bank, cash account or credit card.')
+    check(account.currency === code, 'The transaction and account currencies must match.')
+  }
+  return { id, type: input.type, title: label(input.title, 'title'), category: label(input.category, 'category', 60),
+    amount: input.amount, date: input.date, currency: code, assetId, source: input.source }
+}
+
+function upsert(records, item) {
+  return records.some(t => t.id === item.id)
+    ? records.map(t => t.id === item.id ? item : t)
+    : [item, ...records]
+}
+
+function remove(records, id) {
+  const rest = records.filter(t => t.id !== id)
+  check(rest.length < records.length, 'This record no longer exists. Refresh and try again.')
+  return rest
+}
+
+export function apply(data, action) {
+  if (action?.op === 'asset') {
+    fields(action, ['op', 'item', 'confirmed'])
+    return { ...data, assets: upsert(data.assets, assetRecord(data, action.item)) }
+  }
+  if (action?.op === 'transaction') {
+    fields(action, ['op', 'item', 'confirmed', 'reviewId', 'reportedBalance'])
+    const item = transactionRecord(data, action.item)
+    const review = action.reviewId == null ? null : uuid(action.reviewId)
+    const reviews = review ? remove(data.reviews, review) : data.reviews
+    const reported = action.reportedBalance ?? (review && data.reviews.find(r => r.id === review)?.balance)
+    const warnings = warningsFor(data, item, reported)
+    check(!warnings.length || action.confirmed === true, warnings.join(' '))
+    return { ...data, reviews, transactions: upsert(data.transactions, item) }
+  }
+  fields(action, ['op', 'id'])
+  const id = uuid(action.id)
+  if (action.op === 'removeTransaction') return { ...data, transactions: remove(data.transactions, id) }
+  if (action.op === 'dismiss') return { ...data, reviews: remove(data.reviews, id) }
+  check(action.op === 'removeAsset', 'Unknown update.')
+  const unlink = t => t.assetId === id ? { ...t, assetId: null } : t
+  return { ...data, assets: remove(data.assets, id), transactions: data.transactions.map(unlink), reviews: data.reviews.map(unlink) }
+}

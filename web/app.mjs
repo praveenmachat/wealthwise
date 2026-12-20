@@ -1,0 +1,275 @@
+import {kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
+import {esc,options,login,screen,rows,filtered,tool,today,shift,money} from './views.mjs'
+import {icon} from './icons.mjs'
+import {parseAlert} from './parse.mjs'
+import {readImage} from './ocr.mjs'
+
+const $=selector=>document.querySelector(selector)
+const root=$('#root'),sheet=$('#sheet'),inside=$('#inside'),toast=$('#toast')
+const s={tab:'home',month:today().slice(0,7),currency:'AED',q:'',filter:'',data:null,mail:null,mask:false}
+let busy=false,installEvent,noticeTimer,formSubmit,modalSerial=0
+const id=()=>crypto.randomUUID()
+function notify(message){
+  clearTimeout(noticeTimer)
+  toast.textContent=message;toast.hidden=false
+  noticeTimer=setTimeout(()=>toast.hidden=true,5200)
+}
+function signedOut(reason=''){
+  s.data=null;s.mail=null;s.email=null
+  sheet.close();inside.replaceChildren()
+  root.innerHTML=login(reason)
+}
+async function api(name,payload){
+  let response
+  try{
+    response=await fetch('/api/'+name,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(30000),
+      ...(payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{})})
+  }catch{throw new Error('Connection unavailable. Reconnect and refresh to check the latest balance.')}
+  if(response.status===401){
+    signedOut()
+    throw Object.assign(new Error('Sign in to continue.'),{status:401})
+  }
+  const result=await response.json().catch(()=>null)
+  if(!response.ok||!result)throw Object.assign(new Error(result?.error || 'Could not reach WealthWise. Try again.'),{status:response.status})
+  return result
+}
+function draw(){ if(s.data) root.innerHTML=screen(s) }
+function modal(title,html,onSubmit){
+  modalSerial++;formSubmit=onSubmit
+  inside.innerHTML=`<div class="line dialogtitle"><h2 id="heading">${esc(title)}</h2>${tool('close','Close')}</div>
+    <div id="error" class="warn" hidden role="alert"></div>${html}`
+  if(!sheet.open)sheet.showModal()
+  sheet.scrollTop=0
+  inside.querySelector('input:not([type=hidden]):not([type=file]),textarea')?.focus({preventScroll:true})
+}
+sheet.addEventListener('close',()=>{if(!sheet.open){inside.replaceChildren();formSubmit=null;modalSerial++}})
+sheet.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
+async function run(fn){
+  if(busy)return
+  busy=true;document.body.classList.add('busy')
+  if($('#error'))$('#error').hidden=true
+  try{await fn()}catch(e){
+    if(e.status===401)return
+    if(sheet.open&&$('#error')){
+      const box=$('#error');box.hidden=false;box.textContent=e.message;sheet.scrollTop=0
+      if(e.status===409)box.insertAdjacentHTML('beforeend',' <button data-act="refresh" class="textbtn">Reload latest</button>')
+    }else notify(e.message)
+  }finally{busy=false;document.body.classList.remove('busy')}
+}
+async function reload(){
+  const row=await api('ledger')
+  Object.assign(s,row)
+  draw()
+  try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){if(e.status!==401)notify('Gmail settings are temporarily unavailable.')}
+}
+async function save(action){
+  apply(s.data,action)
+  const row=await api('ledger',{revision:s.revision,action})
+  Object.assign(s,row)
+  if(action.item){
+    s.currency=action.item.currency
+    if(action.item.date)s.month=action.item.date.slice(0,7)
+    s.q='';s.filter=''
+  }
+  sheet.close();draw()
+  notify(action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+}
+const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
+const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
+const amount='type="number" inputmode="decimal" step="0.01" required placeholder="0.00"'
+const btn=(text,act='',kind='primary')=>`<button class="${kind}" ${act?'type="button" data-act="'+act+'"':'type="submit"'}>${text}</button>`
+const erase=(act,key,title)=>`<button type="button" data-act="${act}" data-id="${key}" class="danger">${title}</button>`
+function assetForm(a){
+  modal(a?'Edit asset':'Add asset',`<form id="assetForm">
+    ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
+    <div class="pair">${select('kind','Type',kinds,a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
+    ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
+    ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
+    <small id="assetHint"></small>
+    ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
+    const item={...f,id:a?.id||id(),value:Number(f.value),last4:f.last4||''}
+    await save({op:'asset',item})
+  })
+  assetHint()
+}
+function assetHint(){
+  const el=$('#assetForm').elements,kind=el.kind.value
+  const link=['Bank','Credit card','Cash'].includes(kind)
+  $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Amount owed':'Current value'
+  el.last4.disabled=!['Bank','Credit card'].includes(kind)
+  el.last4.parentElement.hidden=el.last4.disabled
+  $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':'Enter a positive amount. You can edit the value as it changes.'
+}
+const groups={income:['Salary','Interest','Business','Dividend','Refund','Rental income','Other income'],
+  expense:['Groceries','Dining','Transport','Bills','Housing','Shopping','Health','Travel','Education','Insurance','Other expense']}
+const accounts=code=>[['','No account · Cash flow only'],...s.data.assets.filter(a=>a.currency===code&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+(a.last4?' · '+a.last4:'')])]
+function entryForm(t={},review=false){
+  const editing=t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
+  const account=t.assetId||matchAsset(s.data,t)?.id||''
+  const key=editing?t.id:id()
+  const date=t.date||((t.source||s.month===today().slice(0,7))?today():s.month+'-01')
+  const warnings=[...new Set(t.warnings||[])]
+  if(t.last4&&!account)warnings.push('No unique match for ••'+t.last4+'. Choose an account or save to cash flow only.')
+  const itemType=t.type||(!t.source?'expense':'')
+  modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
+    ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
+    <form id="entryForm">
+      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),['expense','Expense'],['income','Income']],itemType)}
+      <div class="pair">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
+      ${input('title','Description',t.title??'','required maxlength="120" placeholder="Merchant or source"')}
+      <div class="pair">${select('category','Category',groups[kind],t.category||groups[kind].at(-1))}${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
+      ${select('assetId','Account',accounts(code),account)}
+      <small>Only linked transactions change your account balance.</small>
+      <div class="warn" id="confirm" hidden></div>
+      ${btn('Save transaction')}
+      ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):''}
+    </form>`,async f=>{
+      const item={id:key,title:f.title,category:f.category,type:f.type,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
+      const reportedBalance=code===item.currency?t.balance??null:null
+      const warnings=warningsFor(s.data,item,reportedBalance)
+      if(warnings.length&&!f.confirm){
+        const el=$('#confirm')
+        el.innerHTML=warnings.map(esc).join('<br>')+'<label class="check"><input type="checkbox" name="confirm" required> I checked the details. Save anyway.</label>';el.hidden=false
+        el.scrollIntoView({block:'nearest'});return
+      }
+      await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance})
+    })
+  $('#entryForm').elements.type.required=true
+}
+function parseText(value,source){
+  const draft=parseAlert(value,{source,today:today(),currency:s.currency})
+  if(draft.confidence==='ignore')throw new Error(draft.warnings[0])
+  entryForm({...draft,source})
+}
+function smsForm(){
+  modal('Paste SMS',`<form><label>Bank or credit card message<textarea name="message" rows="6" required maxlength="16000" placeholder="Paste one completed transaction here"></textarea></label>
+    <small>The original message stays on this device. Do not paste a PIN or verification code.</small>
+    ${btn('Review transaction')}</form>`,f=>parseText(f.message,'sms'))
+}
+function imageForm(){
+  modal('Scan image',`<div id="drop" tabindex="0">${icon('image',36)}<b>Paste a screenshot or receipt</b><small>Or choose a PNG, JPEG or WebP up to 12 MB.</small><label class="primary file">Choose image<input id="file" type="file" accept="image/png,image/jpeg,image/webp"></label>
+    ${navigator.clipboard?.read?btn('Paste from clipboard','clipboard','textbtn'):''}</div>
+    <p id="progress" role="status">English text is read on your device. The image is never uploaded.</p>`)
+}
+async function scan(file){
+  if(!$('#drop'))imageForm()
+  const serial=modalSerial
+  const progress=$('#progress')
+  const text=await readImage(file,p=>progress.textContent='Reading image… '+Math.round(p*100)+'%')
+  if(sheet.open&&modalSerial===serial)parseText(text,'image')
+}
+function gmailForm(){
+  const m=s.mail||{}
+  modal('Gmail sync',`<form>
+    ${m.connected?`<b class="green">Connected · ${esc(m.email)}</b><small>${m.lastSync?'Last checked '+esc(new Date(m.lastSync).toLocaleString()):'Waiting for the first scan.'}</small>`:''}
+    ${m.lastError?`<div class="warn">${esc(m.lastError)}</div>`:''}
+    <p>WealthWise checks new mail from the senders you select every 15 minutes. Google grants read-only mailbox access. You can disconnect at any time.</p>
+    <label>Bank alert senders<textarea name="senders" rows="3" required placeholder="alerts@example.com">${esc(m.senders?.join('\n'))}</textarea></label>
+    <small>Enter up to 10 exact email addresses, one per line. Older messages are skipped.</small>
+    <label class="check"><input type="checkbox" name="auto" ${m.connected&&!m.auto?'':'checked'}>Automatically save clear transactions</label>
+    <small>Unclear amounts, possible duplicates and balance mismatches go to review. Turn this off to review every detected transaction.</small>
+    ${btn(m.connected?'Save settings':'Connect Gmail')}
+    ${m.connected?btn('Scan now','sync','secondary')+btn('Disconnect Gmail','disconnect','danger'):''}
+  </form>`,async f=>{
+    const result=await api('gmail',{action:m.connected?'settings':'connect',senders:f.senders.trim().split(/[\s,;]+/),auto:!!f.auto})
+    if(result.url){location.assign(result.url);return}
+    s.mail=result;sheet.close();draw();notify(result.message||'Saved.')
+  })
+}
+function reviewList(){
+  modal('Gmail alerts',s.data.reviews.map(r=>`<button data-act="review" data-id="${esc(r.id)}" class="row"><span class="grow"><b>${esc(r.title||'Bank alert')}</b><small>${esc(r.date||'Confirm date')}</small></span><strong>${r.amount&&!s.mask?esc(r.currency)+' '+money(r.amount,r.currency):'Review'}</strong>${icon('right')}</button>`).join(''))
+}
+async function install(){
+  if(installEvent){await installEvent.prompt();installEvent=null;return}
+  const installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone
+  modal('Install WealthWise',installed?'<p>WealthWise is already running as an app.</p>':'<p><b>Android</b><br>Open this page in Chrome. Tap ⋮, then Add to Home screen and Install.</p><p><b>iPhone</b><br>Open in Safari, tap Share, then Add to Home Screen.</p><p>Connect to the internet to open your private data.</p>')
+}
+async function click(b){
+  const {act,tab,id:key,month}=b.dataset
+  if(tab){s.tab=tab;s.q='';s.filter='';draw();window.scrollTo(0,0);return}
+  switch(act){
+    case 'close':sheet.close();break
+    case 'install':await install();break
+    case 'mask':s.mask=!s.mask;draw();break
+    case 'prev':case 'next':case 'period':
+      s.month=month||shift(s.month,act==='prev'?-1:1);draw();break
+    case 'refresh':sheet.close();await reload();notify('Up to date.');break
+    case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
+    case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
+    case 'removeTransaction':case 'removeAsset':case 'dismiss':
+      if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
+      break
+    case 'sms':smsForm();break
+    case 'image':imageForm();break
+    case 'clipboard':{
+      for(const item of await navigator.clipboard.read()){
+        const mime=item.types.find(t=>t.startsWith('image/'))
+        if(mime)return scan(await item.getType(mime))
+      }
+      throw new Error('Copy an image first or choose an image file.')
+    }
+    case 'reviews':reviewList();break
+    case 'review':entryForm(s.data.reviews.find(t=>t.id===key),true);break
+    case 'mail':s.mail=await api('gmail',{action:'status'});gmailForm();break
+    case 'sync':case 'disconnect':{
+      if(act==='disconnect'&&!confirm('Stop automatic imports and remove the Gmail connection? Saved entries will remain.'))return
+      const m=await api('gmail',{action:act});sheet.close();await reload();notify(m.message||'Updated.');break
+    }
+    case 'profile':
+      modal('My account',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Manage Gmail','mail','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
+    case 'logout':await api('login',{});signedOut();break
+  }
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-tab],button[data-act]')
+  if(b){e.preventDefault();run(()=>click(b))}
+})
+sheet.addEventListener('submit',e=>{
+  e.preventDefault()
+  const fields=Object.fromEntries(new FormData(e.target))
+  run(()=>formSubmit(fields))
+})
+document.addEventListener('input',e=>{
+  const el=e.target
+  if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
+  if(el.form?.id==='entryForm'&&el.name!=='confirm'){
+    $('#confirm').replaceChildren();$('#confirm').hidden=true
+  }
+})
+document.addEventListener('change',e=>{
+  const el=e.target
+  if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
+  if(el.id==='currency'){s.currency=el.value;draw()}
+  if(el.id==='filter'){s.filter=el.value;draw()}
+  if(el.name==='kind')assetHint()
+  if(el.form?.id==='entryForm'){
+    const fields=el.form.elements
+    if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')
+    if(el.name==='type'&&groups[el.value])fields.category.innerHTML=options(groups[el.value],groups[el.value].at(-1))
+  }
+})
+document.addEventListener('paste',e=>{
+  if(!s.data||busy||sheet.open&&!$('#drop'))return
+  const file=e.clipboardData?.files?.[0]
+  if(file?.type.startsWith('image/')){e.preventDefault();run(()=>scan(file));return}
+  if(!sheet.open&&!e.target.closest('input,textarea,select')){
+    const text=e.clipboardData?.getData('text/plain')
+    if(text){e.preventDefault();smsForm();$('textarea').value=text.slice(0,16000)}
+  }
+})
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e})
+window.addEventListener('online',()=>{if(!sheet.open&&!busy)run(reload)})
+window.addEventListener('offline',()=>notify('Offline. Reconnect to save or refresh.'))
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&s.data&&!busy&&!sheet.open)run(reload)})
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
+setInterval(()=>{if(!document.hidden&&s.data&&!sheet.open&&!busy&&!$('#search:focus'))run(reload)},300000)
+if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>notify('App installation is unavailable here.'))
+const query=new URLSearchParams(location.search)
+if(query.size)history.replaceState(null,'','/')
+try{sessionStorage.removeItem('ww-next-session');localStorage.removeItem('ww-next-session')}catch{}
+try{
+  await reload()
+  if(query.has('gmail'))notify(query.get('gmail')==='connected'?'Gmail connected. New bank emails will be checked automatically.':'Gmail was not connected. Check the selected Google account and try again.')
+}catch(e){
+  signedOut(query.get('login')==='error'?'Sign-in failed. Select the owner Google account and try again.':e.status===401?'':e.message)
+}

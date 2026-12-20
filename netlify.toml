@@ -1,9 +1,11 @@
 [build]
-  command = "node scripts/check.mjs && node --test tests/*.test.mjs"
-  publish = "public"
+  command = "npm test && npm run build"
+  publish = "web"
 [build.environment]
   NODE_VERSION = "24"
-  PNPM_VERSION = "11.25.0"
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
 [[redirects]]
   from = "/app.html"
   to = "/"
@@ -13,27 +15,27 @@
   to = "/"
   status = 301
 [[redirects]]
-  from = "/login"
-  to = "/"
-  status = 302
-[[redirects]]
   from = "/app"
   to = "/"
   status = 302
 [[redirects]]
-  from = "/oauth/consent"
-  to = "/index.html"
-  status = 200
-[functions]
-  directory = "netlify/functions"
-  node_bundler = "esbuild"
+  from = "/login"
+  to = "/"
+  status = 302
 [[headers]]
   for = "/*"
   [headers.values]
     X-Content-Type-Options = "nosniff"
-    Referrer-Policy = "no-referrer"
     X-Frame-Options = "DENY"
+    Referrer-Policy = "no-referrer"
     Strict-Transport-Security = "max-age=31536000"
     Permissions-Policy = "camera=(self), microphone=(), geolocation=(), payment=()"
-    Content-Security-Policy = "default-src 'self'; script-src 'self' https://esm.sh; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co https://esm.sh; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
-
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    Cache-Control = "private, no-store"

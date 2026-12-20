@@ -1,0 +1,118 @@
+import {icon as i} from './icons.mjs'
+import {currencies,totals,balance} from './ledger.mjs'
+
+export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+export const options = (list,selected)=>list.map(o=>{
+  const [v,n]=Array.isArray(o)?o:[o,o]
+  return `<option value="${esc(v)}" ${v===selected?'selected':''}>${esc(n)}</option>`
+}).join('')
+export const money = (n,c)=>new Intl.NumberFormat(c==='INR'?'en-IN':'en-GB',{minimumFractionDigits:2,maximumFractionDigits:2}).format(n)
+export const today = ()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
+const monthName=(m,fmt='long')=>new Date(m+'-01T12:00:00').toLocaleDateString('en-GB',{month:fmt,year:fmt==='long'?'numeric':undefined})
+export function shift(m,d){
+  const [year,month]=m.split('-').map(Number)
+  return new Date(Date.UTC(year,month-1+d,1)).toISOString().slice(0,7)
+}
+const brand=`<div class="brand"><img src="/mark.svg" alt="" width="39" height="39">WealthWise</div>`
+export const tool=(act,label,symbol=act)=>`<button type="button" data-act="${act}" class="tool" title="${label}" aria-label="${label}">${i(symbol)}</button>`
+export const addButton=(asset=false)=>`<button class="primary" data-act="${asset?'asset':'entry'}">${i('plus')}Add ${asset?'asset':'transaction'}</button>`
+const nav=[['home','Dashboard','Dashboard'],['assets','Asset management','Assets'],['flow','Income & expenses','Income & expenses']]
+const waves=`<svg class="waves" viewBox="0 0 560 320" preserveAspectRatio="none" aria-hidden="true" fill="none">${Array.from({length:40},(_,j)=>`<path d="M -10 ${280+j*3} C210 ${345-j*3} 205 ${54+j*6} 364 ${130+j*4} S 510 ${-18+j*6} 610 ${-32+j*4}" stroke="#bcf7bb" stroke-width=".9" opacity="${.18+(j%6)*.027}"/>`).join('')}</svg>`
+export function login(reason=''){
+  return `<main class="login"><section class="poster">${brand}
+    <div class="art"><svg class="terrain" viewBox="0 0 680 560" role="img" aria-label="Rising sun above layered green hills">
+    <defs><linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffd598"/><stop offset="1" stop-color="#ff996e"/></linearGradient></defs>
+    <circle cx="342" cy="226" r="148" fill="url(#sun)"/>
+    <path fill="#bfdfb4" d="M0 198Q120 111 294 255T680 154V560H0Z"/>
+    <path fill="#68ab8e" d="M0 385 Q147 339 302 294 T680 133V560H0Z"/>
+    <path fill="#277762" d="M0 249 C268 199 309 439 680 229V560H0Z"/>
+    <path fill="#0b453e" d="M0 366 C310 512 451 257 680 300V560H0Z"/>
+    ${Array.from({length:23},(_,j)=>`<path d="M-10 ${380+j*7} C270 ${542+j*4} 486 ${264+j*7} 700 ${320+j*8}" fill="none" stroke="#87b99a" opacity=".4"/>`).join('')}
+    <g stroke="#164e42" fill="none" stroke-width="3.2" stroke-linecap="round"><path d="M433 85q16-2 21 12 10-13 25-11m-78 22q9 0 14 8 8-9 18-7m47 12q8-2 13 7 6-8 16-9"/></g></svg></div>
+    <div class="posterText">Your finances<br>at a glance.</div></section>
+    <section class="access"><div>${brand}<span class="loginIcon">${i('lock',29)}</span>
+      <h1>Sign in to WealthWise</h1><p>Use your Google account to open your private dashboard.</p>
+      ${reason?`<p class="warn" role="alert">${esc(reason)}</p>`:''}
+      <a class="primary signin" href="/api/login"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.58c2.1-1.93 3.26-4.77 3.26-8.1Z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.58-2.77c-1 .66-2.27 1.06-3.7 1.06-2.86 0-5.28-1.93-6.15-4.53H2.17v2.84A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.85 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.17a11 11 0 0 0 0 9.88Z"/><path fill="#EA4335" d="M12 5.37c1.62 0 3.06.56 4.2 1.64l3.15-3.15A10.55 10.55 0 0 0 12 1a11 11 0 0 0-9.83 6.06L5.85 9.9C6.72 7.3 9.14 5.37 12 5.37Z"/></svg>Continue with Google</a>
+      <small>Gmail scanning is optional. You can connect it after signing in.</small>
+      <button data-act="install" class="textbtn install">${i('install',17)}Install on mobile</button>
+    </div></section></main>`
+}
+
+export function rows(s,items,asset=false){
+  if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
+    <button data-act="${asset?'asset':'entry'}" class="textbtn">${asset?'Add an asset':'Add a transaction'} ${i('right',16)}</button></div>`
+  return items.map(it=>{
+    const incoming=it.type==='income'
+    const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
+    const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
+    const sub=asset?it.kind+(it.last4?' · ••'+it.last4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
+    return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
+      <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
+      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small></span>
+      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(asset?balance(s.data,it):it.amount,it.currency)}</strong>${i('right',15)}
+    </button>`
+  }).join('')
+}
+function worth(s,t,fmt){
+  return `<section class="worth card">${waves}<div class="line start"><h2>Net worth</h2>${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}</div>
+  <div class="amount"><span>${s.currency}</span> ${fmt(t.net)}</div>
+  <div class="breakdown"><div><small>${i('assets',16)}Total assets</small><b>${fmt(t.assets)}</b></div><div><small>${i('card',16)}Liabilities</small><b>${fmt(t.liabilities)}</b></div></div></section>`
+}
+function trend(s,t,fmt){
+  const periods=Array.from({length:6},(_,j)=>shift(s.month,j-5))
+  const stats=periods.map(m=>totals(s.data,s.currency,m))
+  const max=Math.max(...stats.flatMap(t=>[t.income,t.expense]))
+  return `<section class="card cash"><div class="line"><h2>Cash flow</h2><small>6 months · ${s.currency}</small></div>
+    <div class="metrics"><div><small><span class="dot"></span>Income</small><b>${fmt(t.income)}</b></div>
+    <div><small><span class="dot orange"></span>Expenses</small><b>${fmt(t.expense)}</b></div></div>
+    <div class="graph">${periods.map((m,j)=>`<button data-act="period" data-month="${m}" aria-label="${monthName(m)}, income ${fmt(stats[j].income)}, expenses ${fmt(stats[j].expense)}" title="${monthName(m)} · +${fmt(stats[j].income)} / −${fmt(stats[j].expense)}">
+      <span class="bars">${['income','expense'].map(k=>`<span style="height:${s.mask||!max?0:100*stats[j][k]/max}%"></span>`).join('')}</span>${monthName(m,'short')}</button>`).join('')}
+      ${!max||s.mask?`<span class="emptyGraph">${s.mask?'Amounts hidden':'No activity in this period'}</span>`:''}
+    </div></section>`
+}
+function allocation(s,assets,fmt){
+  const groups=new Map()
+  for(const a of assets){
+    const v=balance(s.data,a)*(['Loan','Credit card'].includes(a.kind)?-1:1)
+    if(v>0)groups.set(a.kind,(groups.get(a.kind)||0)+v)
+  }
+  const colors=['#157864','#ebb06c','#a294df','#6eb0d2','#abc567','#ee8c7e','#5b8099','#90785f','#7da589','#caa9bc']
+  const total=[...groups.values()].reduce((a,b)=>a+b,0)
+  let cursor=0
+  const list=[...groups.entries()].sort((a,b)=>b[1]-a[1])
+  const grad=list.map(([,v],j)=>{const start=cursor;cursor+=v/total*100;return colors[j]+' '+start+'% '+cursor+'%'}).join(',')
+  return `<section class="card allocation"><div class="line"><h2>Asset mix</h2>${tool('asset','Add asset','plus')}</div><div class="mix">
+    <div class="ring" style="background:${grad&&!s.mask?'conic-gradient('+grad+')':'#e9eeeb'}"><div><b>${assets.length}</b><small>${assets.length===1?'Asset':'Assets'}</small></div></div>
+    <div class="legend">${list.length?list.map(([name,v],j)=>`<div title="${fmt(v)}"><span class="dot" style="background:${colors[j]}"></span>${esc(name)}<b>${s.mask?'••':(v/total*100).toFixed(1)+'%'}</b></div>`).join(''):`<p>Add a bank account, deposit or investment to see your mix.</p><button class="textbtn" data-act="asset">Add asset ${i('right',16)}</button>`}</div>
+    </div></section>`
+}
+function imports(s){
+  return `<div class="imports">${[['sms','Paste SMS','Bank or credit card alert','mint'],['image','Scan image','Paste or upload a receipt','lilac'],['mail','Gmail sync',s.mail?.connected?'Connected · Every 15 min':'Connect bank alerts','peach']].map(([a,title,sub,color])=>`<button class="card" data-act="${a}"><span class="symbol ${color}">${i(a,22)}</span><span class="grow"><b>${title}</b><small>${sub}</small></span>${i('right',18)}</button>`).join('')}</div>`
+}
+export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&x.currency===s.currency).sort((a,b)=>b.date.localeCompare(a.date))
+export function filtered(s){
+  const q=s.q.trim().toLowerCase()
+  return transactions(s).filter(t=>(!s.filter||s.filter===t.type)&&[t.title,t.category,t.source,s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
+}
+export function screen(s){
+  const t=totals(s.data,s.currency,s.month),assets=s.data.assets.filter(a=>a.currency===s.currency)
+  const fmt=n=>s.mask?'••••':money(n,s.currency)
+  const here=s.tab,home=here==='home',asset=here==='assets',n=s.data.reviews.length
+  const tab=nav.find(l=>l[0]===here)
+  const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Net cash flow',t.income-t.expense]]
+  return `<header><div class="wrap head">${brand}<nav>${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
+    <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button aria-label="Account and settings" data-act="profile" class="avatar">${i('user',22)}</button></div></div></header>
+    <main class="wrap"><div class="title"><h1>${tab[1]}</h1><div class="line">
+    ${asset?'':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
+    ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
+    ${home?`<div class="grid first">${worth(s,t,fmt)}${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
+    ${asset?'':imports(s)}
+    ${home?`<div class="grid lower"><section class="card"><div class="line"><h2>Recent transactions</h2><button data-tab="flow" class="textbtn">View all ${i('right',16)}</button></div>
+    ${rows(s,transactions(s).slice(0,5))}</section>${allocation(s,assets,fmt)}</div>`:
+    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2><small>${s.currency}</small></div>${rows(s,assets,true)}</section>${allocation(s,assets,fmt)}</div>`:
+    `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
+      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses']],s.filter)}</select></div>
+      <div id="results">${rows(s,filtered(s))}</div></section>`}
+    <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} only <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
+}

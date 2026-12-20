@@ -1,0 +1,135 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mockStore } from './storage-mock.mjs'
+import { ownerId } from '../server/login.mjs'
+import { emptyState } from '../web/ledger.mjs'
+
+// Use the deployed handlers, substituting only Google's HTTP responses and the
+// Netlify runtime. No session cookie, ledger result or revision is fabricated.
+const store = mockStore()
+const { default: ledger } = await import('../netlify/functions/ledger.mjs')
+const { default: login } = await import('../netlify/functions/login.mjs')
+const { default: callback } = await import('../netlify/functions/gmail-callback.mjs')
+const storage = await import('../server/storage.mjs')
+const origin = 'https://private.example', email = 'owner@example.com'
+const config = {
+  APP_URL: origin, OWNER_EMAIL: email, GOOGLE_CLIENT_ID: 'test',
+  GOOGLE_CLIENT_SECRET: 'test-secret', TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64')
+}
+const asset = { id: randomUUID(), name: 'Current', value: 100, kind: 'Bank', currency: 'AED', last4: '1423' }
+const purchase = { id: randomUUID(), title: 'Grocer', type: 'expense', amount: 12.50,
+  currency: 'AED', category: 'Groceries', assetId: asset.id, date: '2026-12-18', source: 'sms' }
+const create = { op: 'asset', item: asset }
+
+async function setup(t) {
+  store.clear()
+  const prior = globalThis.Netlify
+  globalThis.Netlify = { env: { get: k => config[k] } }
+  t.after(() => {
+    if (prior === undefined) delete globalThis.Netlify
+    else globalThis.Netlify = prior
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'mock-access' })
+    assert.equal(url, 'https://openidconnect.googleapis.com/v1/userinfo')
+    return Response.json({ email, email_verified: true })
+  })
+  const start = await login(new Request(origin + '/api/login'))
+  const state = new URL(start.headers.get('location')).searchParams.get('state')
+  const done = await callback(new Request(origin + '/api/gmail/callback?code=demo&state=' + state, {
+    headers: { Cookie: start.headers.get('set-cookie').split(';')[0] }
+  }))
+  const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww3session='))
+  assert.ok(session)
+  t.after(() => assert.equal(fetch.mock.callCount(), 2))
+  return session.split(';')[0]
+}
+
+const read = cookie => ledger(new Request(origin + '/api/ledger', { headers: { Cookie: cookie } }))
+function write(cookie, revision, action, from = origin, raw, type = 'application/json') {
+  const headers = { Cookie: cookie, 'Content-Type': type }
+  if (from != null) headers.Origin = from
+  return ledger(new Request(origin + '/api/ledger', { method: 'POST', headers, body: raw ?? JSON.stringify({ revision, action }) }))
+}
+async function result(response, status = 200) {
+  assert.equal(response.status, status)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  const body = await response.json()
+  if (status === 200) {
+    assert.deepEqual(Object.keys(body).sort(), ['data', 'email', 'revision'])
+    assert.deepEqual(Object.keys(body.data).sort(), ['assets', 'reviews', 'transactions'])
+    assert.equal(body.email, email)
+  } else {
+    assert.deepEqual(Object.keys(body), ['error'])
+    assert.ok(body.error)
+    assert.ok(!body.error.includes(email))
+  }
+  return body
+}
+
+test('ledger requires an authenticated session and same-origin mutations', async t => {
+  const cookie = await setup(t)
+  for (const value of ['', cookie + 'x']) {
+    await result(await read(value), 401)
+    await result(await write(value, 1, create), 401)
+  }
+  for (const from of [null, 'null', 'https://other.example', origin + '.other.example'])
+    await result(await write(cookie, 1, create, from), 403)
+  await result(await ledger(new Request(origin + '/api/ledger', { method: 'DELETE', headers: { Cookie: cookie, Origin: origin } })), 405)
+  assert.equal(store.snapshots.size, 0)
+})
+
+test('ledger rejects malformed, oversized and non-JSON writes without persisting input', async t => {
+  const cookie = await setup(t)
+  await result(await write(cookie, 1, create, origin, '{'), 400)
+  await result(await write(cookie, 1, create, origin, '[]'), 400)
+  await result(await write(cookie, 1, create, origin, '{}', 'text/plain'), 415)
+  await result(await write(cookie, 1, create, origin, 'x'.repeat(32769)), 413)
+  const bad = { ...create, item: { ...asset, rawEmail: 'private-alert-text' } }
+  const body = await result(await write(cookie, 1, bad), 400)
+  assert.doesNotMatch(body.error, /private-alert-text/)
+  assert.equal(store.snapshots.size, 0)
+})
+
+test('ledger CRUD persists across requests and a stale client cannot replace a newer value', async t => {
+  const cookie = await setup(t)
+  let state = await result(await read(cookie))
+  assert.deepEqual(state, { email, revision: 1, data: { assets: [], reviews: [], transactions: [] } })
+  const save = async action => {
+    const next = await result(await write(cookie, state.revision, action))
+    assert.equal(next.revision, state.revision + 1)
+    assert.deepEqual(await result(await read(cookie)), next)
+    state = next
+  }
+  await save(create)
+  assert.deepEqual(state.data.assets, [asset])
+  await save({ op: 'transaction', item: purchase })
+  const edit = { ...purchase, amount: 14.07 }
+  await save({ op: 'transaction', item: edit })
+  await result(await write(cookie, 2, { op: 'transaction', item: purchase }), 409)
+  assert.deepEqual((await result(await read(cookie))).data.transactions, [edit])
+  await save({ op: 'removeAsset', id: asset.id })
+  assert.deepEqual(state.data.assets, [])
+  assert.deepEqual(state.data.transactions, [{ ...edit, assetId: null }])
+  await save({ op: 'removeTransaction', id: purchase.id })
+  assert.deepEqual(state.data.transactions, [])
+})
+
+test('Gmail connection and deduplication data survive edits without reaching ledger responses', async t => {
+  const cookie = await setup(t), id = ownerId()
+  const expires_at = new Date(Date.now() + 60000).toISOString()
+  await storage.savePending({ user_id: id, state_hash: 'private-state', expires_at })
+  await storage.consumePending('private-state')
+  await storage.saveConnection({ user_id: id, token: 'private-token' }, 'private-state')
+  await storage.commit(id, { ...emptyState(), processed: ['private-message-key'] }, 1)
+  const before = await result(await read(cookie))
+  const after = await result(await write(cookie, before.revision, create))
+  for (const response of [before, after]) {
+    assert.ok(!JSON.stringify(response).includes(id))
+    assert.doesNotMatch(JSON.stringify(response), /private-|processed|connection|mock-access|test-secret/)
+  }
+  assert.deepEqual((await storage.load(id)).data.processed, ['private-message-key'])
+  assert.equal((await storage.getConnection(id)).token, 'private-token')
+})

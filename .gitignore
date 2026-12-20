@@ -1,7 +1,6 @@
 node_modules/
-.pnpm-store/
-.env
-.env.*
-!.env.example
 .netlify/
-*.log
+.env*
+web/ocr/
+web/*.woff2
+web/*.png

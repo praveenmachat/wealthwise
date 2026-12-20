@@ -1,0 +1,94 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { parseHTML } from 'linkedom'
+import { randomUUID } from 'node:crypto'
+import { emptyState } from '../web/ledger.mjs'
+import { screen, login, shift, filtered } from '../web/views.mjs'
+
+function state(overrides = {}) {
+  const bank = { id: randomUUID(), name: 'Current & savings', last4: '0456', kind: 'Bank', value: 500, currency: 'AED' }
+  const debt = { id: randomUUID(), name: 'Card', last4: '1234', kind: 'Credit card', value: 125, currency: 'AED' }
+  const other = { id: randomUUID(), name: 'Foreign deposit', last4: '', kind: 'Deposit', value: 123456.50, currency: 'INR' }
+  const spend = { id: randomUUID(), title: 'Market', type: 'expense', amount: 88.15, source: 'gmail',
+    date: '2027-01-04', category: 'Groceries', currency: 'AED', assetId: debt.id }
+  const salary = { ...spend, id: randomUUID(), title: 'Payday', type: 'income', amount: 2000,
+    source: 'sms', date: '2027-01-10', category: 'Salary', assetId: bank.id }
+  const previous = { ...spend, id: randomUUID(), title: 'Prior month', date: '2026-12-30', amount: 40, assetId: null }
+  const rupees = { ...spend, id: randomUUID(), title: 'India purchase', currency: 'INR', amount: 100, assetId: null }
+  return {
+    currency: 'AED', month: '2027-01', tab: 'home', q: '', filter: '', mask: false, mail: { connected: true },
+    data: { assets: [bank, debt, other], transactions: [spend, salary, previous, rupees], reviews: [{ id: randomUUID() }] },
+    ...overrides
+  }
+}
+const dom = html => parseHTML('<!doctype html><html><body>' + html + '</body></html>').document
+const render = options => dom(screen(state(options)))
+const contents = (doc, selector) => Array.from(doc.querySelectorAll(selector), el => el.textContent.trim())
+
+test('all three tabs are navigable from empty workspaces and expose install and entry points', () => {
+  for (const tab of ['home', 'assets', 'flow']) {
+    const doc = render({ tab, data: emptyState(), mail: null })
+    assert.deepEqual(Array.from(doc.querySelectorAll('nav [data-tab]'), el => el.dataset.tab), ['home', 'assets', 'flow'])
+    assert.equal(doc.querySelector('nav [aria-current="page"]').dataset.tab, tab)
+    assert.ok(doc.querySelector('button[data-act="install"]'))
+    assert.ok(doc.querySelector(tab === 'assets' ? 'button[data-act="asset"]' : 'button[data-act="entry"]'))
+    assert.equal(doc.querySelector('[data-act="reviews"]'), null)
+    if (tab !== 'assets') {
+      for (const action of ['sms', 'image', 'mail']) assert.ok(doc.querySelector('[data-act="' + action + '"]'))
+      assert.match(doc.querySelector('[data-act="mail"]').textContent, /connect bank alerts/i)
+    }
+    assert.doesNotMatch(doc.body.innerHTML, /NaN|Infinity|undefined/)
+  }
+})
+
+test('dashboard reports currency-specific net worth, six months of activity and newest entries first', () => {
+  const doc = render()
+  assert.match(doc.querySelector('.amount').textContent, /AED 2,286\.85/)
+  assert.deepEqual(contents(doc, '.metrics b'), ['2,000.00', '88.15'])
+  assert.deepEqual(contents(doc, '.row b'), ['Payday', 'Market'])
+  assert.match(doc.querySelector('[data-act="reviews"]').textContent, /1 Gmail alert needs review/)
+  assert.match(doc.querySelector('[data-act="mail"]').textContent, /Connected/)
+  assert.equal(shift('2027-01', -1), '2026-12')
+  assert.equal(shift('2026-12', 1), '2027-01')
+  const months = Array.from(doc.querySelectorAll('[data-act="period"]'))
+  assert.deepEqual(months.map(el => el.dataset.month), ['2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01'])
+  assert.match(months[4].getAttribute('aria-label'), /December 2026.*40\.00/)
+  assert.doesNotMatch(doc.body.textContent, /Foreign deposit|India purchase|Prior month/)
+})
+
+test('asset values and cash flow summaries include linked transactions and support INR formatting', () => {
+  const assets = render({ tab: 'assets' })
+  assert.deepEqual(contents(assets, '.row b'), ['Current & savings', 'Card'])
+  assert.deepEqual(contents(assets, '.stats strong'), ['2,500.00', '213.15', '2,286.85'])
+  assert.deepEqual(contents(assets, '.row strong'), ['2,500.00', '213.15'])
+  assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), '.row strong'), ['1,23,456.50'])
+  const flow = render({ tab: 'flow' })
+  assert.deepEqual(contents(flow, '.stats strong'), ['2,000.00', '88.15', '1,911.85'])
+  assert.deepEqual(contents(render({ tab: 'flow', currency: 'INR' }), '#results .row b'), ['India purchase'])
+  for (const q of ['GROCERIES', 'Gmail', '  marKeT '])
+    assert.deepEqual(filtered(state({ q })).map(t => t.title), ['Market'])
+  assert.deepEqual(filtered(state({ q: 'savings', filter: 'income' })).map(t => t.title), ['Payday'])
+  assert.deepEqual(filtered(state({ q: 'Market', filter: 'income' })), [])
+})
+
+test('amount hiding covers rows, totals, chart labels, titles and bar heights', () => {
+  for (const tab of ['home', 'assets', 'flow']) {
+    const doc = render({ tab, mask: true })
+    assert.doesNotMatch(doc.body.innerHTML, /2,286\.85|2,500\.00|213\.15|2,000\.00|88\.15|1,911\.85|40\.00|conic-gradient/)
+    for (const bar of doc.querySelectorAll('.bars span')) assert.equal(bar.style.height, '0%')
+  }
+})
+
+test('login errors, imported titles and live search terms are rendered as text', () => {
+  const text = '"><img src=x onerror="boom()"> & details'
+  const start = dom(login(text))
+  assert.equal(start.querySelector('[role="alert"]').textContent, text)
+  assert.equal(start.querySelector('.signin').getAttribute('href'), '/api/login')
+  assert.equal(start.querySelector('[onerror]'), null)
+  const s = state({ tab: 'flow', q: text })
+  s.data.transactions[0].title = text
+  const doc = dom(screen(s))
+  assert.equal(doc.querySelector('#search').value, text)
+  assert.deepEqual(contents(doc, '#results .row b'), [text])
+  assert.equal(doc.querySelector('[onerror]'), null)
+})
