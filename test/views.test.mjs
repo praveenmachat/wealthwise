@@ -103,3 +103,13 @@ test('converts all accounts and activity in both directions without changing ori
   assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'.row strong'),['62,500.00','5,328.75','1,23,456.50'])
   assert.equal(JSON.stringify(s.data),before)
 })
+
+test('shares collapse into one converted total with editable holdings and masked details',()=>{
+ const s=state({tab:'assets',fx:{date:'2026-12-20',rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9}}})
+ s.data.assets=[{id:randomUUID(),kind:'Stocks',currency:'INR',name:'Test',value:2500,holding:{symbol:'XYZ',quantity:10,averageCost:200}},{id:randomUUID(),kind:'Stocks',currency:'AED',name:'Other',value:70}]
+ const doc=dom(screen(s))
+ assert.deepEqual(contents(doc,'.shares summary strong'),['170.00'])
+ assert.equal(doc.querySelectorAll('.shares button[data-act="asset"]').length,2)
+ assert.match(doc.querySelector('.shares').textContent,/Avg 8.00 · Price 10.00/)
+ assert.doesNotMatch(dom(screen({...s,mask:true})).querySelector('.shares').textContent,/170.00|10.00|25.00%/)
+})

@@ -34,7 +34,12 @@ async function api(name,payload){
   if(!response.ok||!result)throw Object.assign(new Error(result?.error || 'Could not reach WealthWise. Try again.'),{status:response.status})
   return result
 }
-function draw(){ if(s.data) root.innerHTML=screen(s) }
+function draw(){
+  if(!s.data)return
+  const expanded=$('.shares')?.open
+  root.innerHTML=screen(s)
+  if(expanded&&$('.shares'))$('.shares').open=true
+}
 function modal(title,html,onSubmit){
   modalSerial++;formSubmit=onSubmit
   inside.innerHTML=`<div class="line dialogtitle"><h2 id="heading">${esc(title)}</h2>${tool('close','Close')}</div>

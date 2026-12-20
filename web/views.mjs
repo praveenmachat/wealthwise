@@ -52,6 +52,32 @@ function summary(s,month){
   result.net=result.assets-result.liabilities
   return result
 }
+function assetRows(s,assets){
+  const stocks=assets.filter(a=>a.kind==='Stocks')
+  if(!stocks.length)return rows(s,assets,true)
+  const fmt=n=>s.mask?'••••':money(n,s.currency)
+  const positions=stocks.map(a=>{
+    const h=a.holding,q=h?.quantity
+    const value=convert(s,a.value,a.currency)
+    const cost=q>0&&Number.isFinite(h.averageCost)?convert(s,q*h.averageCost,a.currency):null
+    return {a,h,q,value,cost}
+  }).sort((x,y)=>y.value-x.value)
+  const total=positions.reduce((n,p)=>n+p.value,0)
+  const invested=positions.every(p=>p.cost!==null)?positions.reduce((n,p)=>n+p.cost,0):null
+  const gain=(v,c)=>s.mask?'••••':(v>=c?'+':'')+fmt(v-c)+(c>0?' ('+((v-c)/c*100).toFixed(2)+'%)':'')
+  const group=`<details class="shares"><summary class="row">
+    <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>Shares</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
+    <strong>${fmt(total)}</strong>${i('right',16)}</summary>
+    ${invested===null?'':`<div class="shareTotals"><small>Invested · ${s.currency} ${fmt(invested)}</small><b>Gain / loss · ${gain(total,invested)}</b></div>`}
+    ${positions.map(({a,h,q,value,cost})=>`<button class="row position" data-act="asset" data-id="${esc(a.id)}">
+      <span class="grow"><b>${esc(h?.symbol||a.name)}</b>
+      <small>${esc(h?.broker||'')}${q>0?' · '+(s.mask?'••••':esc(String(q)))+' shares':''}</small>
+      ${q>0?`<small>${cost===null?'':'Avg '+fmt(cost/q)+' · '}Price ${fmt(value/q)}</small>`:''}</span>
+      <span class="positionValue"><b>${fmt(value)}</b>${cost===null?'':`<small>${gain(value,cost)}</small>`}</span></button>`).join('')}
+    </details>`
+  const index=assets.indexOf(stocks[0]),rest=assets.filter(a=>a.kind!=='Stocks')
+  return (index?rows(s,rest.slice(0,index),true):'')+group+(rest.length>index?rows(s,rest.slice(index),true):'')
+}
 export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
     <button data-act="${asset?'asset':'entry'}" class="textbtn">${asset?'Add an asset':'Add a transaction'} ${i('right',16)}</button></div>`
@@ -124,7 +150,7 @@ export function screen(s){
     ${asset?'':imports(s)}
     ${home?`<div class="grid lower"><section class="card"><div class="line"><h2>Recent transactions</h2><button data-tab="flow" class="textbtn">View all ${i('right',16)}</button></div>
     ${rows(s,transactions(s).slice(0,5))}</section>${allocation(s,assets,fmt)}</div>`:
-    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2><small>${s.currency}</small></div>${rows(s,assets,true)}</section>${allocation(s,assets,fmt)}</div>`:
+    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2><small>${s.currency}</small></div>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
       <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses']],s.filter)}</select></div>
       <div id="results">${rows(s,filtered(s))}</div></section>`}
