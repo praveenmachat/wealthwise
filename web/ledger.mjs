@@ -1,7 +1,7 @@
 // Domain rules shared by the browser and the server. All numeric values crossing
 // the API are in major units. Only integer cents participate in arithmetic.
 export const currencies = Object.freeze(['AED', 'INR', 'USD', 'EUR', 'GBP'])
-export const kinds = Object.freeze(['Bank', 'Cash', 'Credit card', 'Loan', 'Stocks', 'Fund', 'Deposit', 'Property', 'Gold', 'Other'])
+export const kinds = Object.freeze(['Bank', 'Cash', 'Credit card', 'Loan', 'Stocks', 'Fund', 'Deposit', 'Property', 'Gold', 'Insurance', 'Car', 'Other'])
 const accounts = ['Bank', 'Cash', 'Credit card']
 const liabilities = ['Credit card', 'Loan']
 

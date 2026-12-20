@@ -82,7 +82,7 @@ function assetRows(s,assets){
     if(!groups.has(a.kind))groups.set(a.kind,[])
     groups.get(a.kind).push(a)
   }
-  const labels={Bank:'Bank accounts',Deposit:'Deposits',Fund:'Funds',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Other:'Other assets'}
+  const labels={Bank:'Bank accounts',Deposit:'Deposits',Fund:'Funds',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
   return [...groups].map(([kind,items])=>{
     if(kind==='Stocks')return shareGroup(s,items)
     const debt=['Loan','Credit card'].includes(kind)
