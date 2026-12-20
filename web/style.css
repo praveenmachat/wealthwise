@@ -211,3 +211,5 @@ body.busy button{cursor:wait}
 .assetGroup[open]>summary{background:#f1f7f4;border-radius:10px;padding-inline:8px}
 .assetGroup>button.row{padding-inline:12px}
 .assetGroup>summary:focus-visible{outline:2px solid #157864}
+.row .positionValue strong{max-width:none}
+.positionValue .originalValue{font-size:12px;font-weight:500;color:var(--muted)}

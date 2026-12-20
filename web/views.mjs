@@ -114,8 +114,13 @@ function shareGroup(s,stocks){
       <span class="grow"><b>${esc(h?.symbol||a.name)}</b>
       <small>${esc(h?.broker||'')}${q>0?' · '+(s.mask?'••••':esc(String(q)))+' shares':''}</small>
       ${q>0?`<small>${cost===null?'':'Avg '+fmt(cost/q)+' · '}Price ${fmt(value/q)}</small>`:''}</span>
-      <span class="positionValue"><b>${fmt(value)}</b>${cost===null?'':`<small>${gain(value,cost)}</small>`}</span></button>`).join('')}
+      <span class="positionValue"><b>${fmt(value)}</b>${originalValue(s,a)}${cost===null?'':`<small>${gain(value,cost)}</small>`}</span></button>`).join('')}
     </details>`
+}
+function originalValue(s,a){
+  if(s.mask||a.currency===s.currency)return ''
+  const prefix={INR:'₹',AED:'AED ',USD:'US$',EUR:'€',GBP:'£'}[a.currency]
+  return `<small class="originalValue">${prefix}${money(balance(s.data,a),a.currency)} · Original value</small>`
 }
 export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
@@ -128,7 +133,8 @@ export function rows(s,items,asset=false){
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it):''}</span>
-      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(convert(s,asset?balance(s.data,it):it.amount,it.currency),s.currency)}</strong>${i('right',15)}
+      ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
+      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(convert(s,asset?balance(s.data,it):it.amount,it.currency),s.currency)}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
     </button>`
   }).join('')
 }

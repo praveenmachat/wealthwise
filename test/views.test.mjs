@@ -137,3 +137,9 @@ test('monthly SIP totals exclude completed and cancelled plans and preserve hold
  assert.match(doc.querySelector('.shareTotals').textContent,/1,000.00 monthly/)
  assert.deepEqual(apply(s.data,{op:'asset',item:{...item,last4:''}}).assets[0].sips,s.data.assets[0].sips)
 })
+test('foreign assets show their original value only when visible and converted',()=>{
+ const s=state({tab:'assets',fx:{date:'2026-12-20',rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9}}})
+ s.data.assets[2].value=225233
+ assert.deepEqual(contents(dom(screen(s)),'.originalValue'),['₹2,25,233.00 · Original value'])
+ assert.equal(dom(screen({...s,mask:true})).querySelector('.originalValue'),null)
+})
