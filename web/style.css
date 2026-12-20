@@ -98,7 +98,7 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .legend div{display:flex;align-items:center;gap:7px;margin:10px 0}
 .legend b{margin-left:auto}
 .legend .textbtn{margin-top:10px}
-footer{margin:21px 0 32px;justify-content:center;color:var(--muted);font-size:12px;gap:8px}
+footer{flex-wrap:wrap;justify-content:center;text-align:center;margin:21px 0 32px;justify-content:center;color:var(--muted);font-size:12px;gap:8px}
 footer .textbtn{font-size:12px}
 .stats{gap:12px;margin-bottom:var(--gap);padding-block:24px}
 .stats>div{flex:1;min-width:0;padding-inline:10px}
@@ -192,7 +192,7 @@ body.busy button{cursor:wait}
  .title>.line{flex-wrap:wrap}.title .month{min-width:148px}.title .primary{font-size:12px;padding-inline:8px}
  .imports button{font-size:12px}.stats small{font-size:11px}.legend .dot{display:none}
 }
-@media(display-mode: standalone){.install,footer{display:none}header{padding-top:env(safe-area-inset-top)}}
+@media(display-mode: standalone){.install,footer [data-act="install"]{display:none}header{padding-top:env(safe-area-inset-top)}}
 
 .scanrow{display:grid;gap:12px;border:1px solid var(--border);border-radius:15px;padding:14px;min-width:0;margin:0}
 .scanrow legend{font-weight:800;padding:0 6px}
