@@ -1,5 +1,5 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {balance,kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
+import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
 import {esc,options,login,screen,rows,filtered,tool,today,shift,money} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
@@ -93,13 +93,26 @@ async function save(action){
     s.q='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
 const amount='type="number" inputmode="decimal" step="0.01" required placeholder="0.00"'
 const btn=(text,act='',kind='primary')=>`<button class="${kind}" ${act?'type="button" data-act="'+act+'"':'type="submit"'}>${text}</button>`
 const erase=(act,key,title)=>`<button type="button" data-act="${act}" data-id="${key}" class="danger">${title}</button>`
+function emiForm(a){
+  const due=a.emi.due,payment=installment(a)
+  const possible=s.data.transactions.filter(t=>t.currency===a.currency&&t.type==='expense'&&t.amount===payment&&Math.abs(Date.parse(t.date)-Date.parse(due))<=7*86400000)
+  modal('Confirm EMI payment',`<form>
+    <b>${esc(a.name)} · ${due}</b>
+    <p>Instalment ${a.currency} ${money(payment,a.currency)} · Outstanding ${money(a.value,a.currency)}</p>
+    <p>${possible.length?'Possible matching expenses: '+possible.map(t=>esc(t.title)+' ('+t.date+')').join(', '):'No matching expense found within 7 days. Verify payment with your bank.'}</p>
+    ${input('value','Balance after payment ('+a.currency+')',Number((a.value-payment).toFixed(2)),amount+' min="0"')}
+    <small>Check this estimate against your statement. Confirmation updates the loan only. Record the bank debit separately if missing.</small>
+    ${btn('I confirm this EMI was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'emi',id:a.id,due,value:Number(f.value)}))
+}
+let lastDay=today()
+setInterval(()=>{if(s.data&&!sheet.open&&!busy&&today()!==lastDay){lastDay=today();draw()}},30000)
 function assetForm(a){
   modal(a?'Edit asset':'Add asset',`<form id="assetForm">
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
@@ -107,6 +120,7 @@ function assetForm(a){
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
     ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
+    ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
     const item={...f,id:a?.id||id(),value:Number(f.value),last4:f.last4||''}
@@ -268,6 +282,7 @@ async function click(b){
       s.month=month||shift(s.month,act==='prev'?-1:1);draw();break
     case 'refresh':sheet.close();await reload();notify('Up to date.');break
     case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
+    case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
     case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
       if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})

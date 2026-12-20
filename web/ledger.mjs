@@ -143,7 +143,8 @@ function assetRecord(data, input) {
     check(!data.transactions.some(t => t.assetId === id) && !data.reviews.some(t => t.assetId === id),
       'Unlink transactions and review pending alerts before changing this account type or currency.')
   }
-  return { id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  if(old?.emi)check(kind===old.kind&&code===old.currency,'Keep the scheduled loan type and currency.')
+  return { ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -175,7 +176,24 @@ function remove(records, id) {
   return rest
 }
 
+export function installment(a){
+  return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
+}
 export function apply(data, action) {
+  if(action?.op==='emi'){
+    fields(action,['op','id','due','value'])
+    const loan=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Loan')
+    const plan=loan?.emi
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
+    check(plan?.due&&plan.due===action.due&&plan.due<=today&&loan.value>0,'This instalment is not due or was already confirmed.')
+    const left=cents(action.value)
+    check(left>=0&&left<cents(loan.value),'Check the outstanding balance after payment.')
+    const [y,m]=plan.due.split('-').map(Number)
+    const next=new Date(Date.UTC(y,m,Math.min(plan.day,new Date(Date.UTC(y,m+1,0)).getUTCDate())))
+    const emi={...plan,due:left?next.toISOString().slice(0,10):null,left:left?Math.max(1,plan.left-1):0,
+      history:[...(plan.history||[]),{due:plan.due,confirmed:today,before:loan.value,after:action.value}]}
+    return {...data,assets:data.assets.map(a=>a===loan?{...a,value:action.value,emi}:a)}
+  }
   if (action?.op === 'snapshot') {
     check(Array.isArray(action.rows) && action.rows.length && action.rows.length<=15,'Select at least one asset.')
     const used=new Set()
