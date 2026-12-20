@@ -61,7 +61,7 @@ test('asset values and cash flow summaries include linked transactions and suppo
   assert.deepEqual(contents(assets, 'button.row b'), ['Current & savings', 'Card'])
   assert.deepEqual(contents(assets, '.stats strong'), ['2,500.00', '213.15', '2,286.85'])
   assert.deepEqual(contents(assets, 'button.row strong'), ['2,500.00', '213.15'])
-  assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), 'button.row strong'), ['1,23,456.50'])
+  assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), 'button.row strong'), ['1.23 lakh'])
   const flow = render({ tab: 'flow' })
   assert.deepEqual(contents(flow, '.stats strong'), ['2,000.00', '88.15', '1,911.85'])
   assert.deepEqual(contents(render({ tab: 'flow', currency: 'INR' }), '#results .row b'), ['India purchase'])
@@ -100,7 +100,7 @@ test('converts all accounts and activity in both directions without changing ori
   assert.match(dom(screen(s)).querySelector('.amount').textContent,/AED 7,225\.11/)
   assert.deepEqual(contents(render({fx,tab:'assets'}),'button.row strong'),['2,500.00','213.15','4,938.26'])
   assert.deepEqual(contents(render({fx,tab:'flow'}),'.stats strong'),['2,000.00','92.15','1,907.85'])
-  assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'button.row strong'),['62,500.00','5,328.75','1,23,456.50'])
+  assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'button.row strong'),['62,500.00','5,328.75','1.23 lakh'])
   assert.equal(JSON.stringify(s.data),before)
 })
 
@@ -144,6 +144,14 @@ test('insurance and cars have independent expandable totals',()=>{
  assert.deepEqual(contents(doc,'summary b'),['Insurance','Cars'])
  assert.deepEqual(contents(doc,'summary strong'),['300.00','200.00'])
  assert.equal(doc.querySelectorAll('details button[data-act="asset"]').length,5)
+})
+test('INR asset totals switch between lakh and exact rupees without losing precision',()=>{
+  const opts={tab:'assets',currency:'INR'}
+  const doc=render(opts)
+  assert.equal(doc.querySelector('summary strong').textContent,'1.23 lakh')
+  assert.equal(doc.querySelector('.stats strong').textContent,'1.23 lakh')
+  assert.equal(render({...opts,exactRupees:true}).querySelector('.stats strong').textContent,'1,23,456.50')
+  assert.equal(render({...opts,mask:true}).querySelector('.stats strong').textContent,'••••')
 })
 test('foreign assets show their original value only when visible and converted',()=>{
  const s=state({tab:'assets',fx:{date:'2026-12-20',rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9}}})

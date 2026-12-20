@@ -284,6 +284,7 @@ async function click(b){
   switch(act){
     case 'close':sheet.close();break
     case 'install':await install();break
+    case 'precision':s.exactRupees=!s.exactRupees;draw();break
     case 'mask':s.mask=!s.mask;draw();break
     case 'prev':case 'next':case 'period':
       s.month=month||shift(s.month,act==='prev'?-1:1);draw();break

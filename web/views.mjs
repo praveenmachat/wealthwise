@@ -63,7 +63,7 @@ function sipSummary(s,items){
   const plans=items.flatMap(a=>(a.sips||[]).map(p=>({due:nextSip(p),amount:convert(s,p.amount,a.currency)}))).filter(p=>p.due)
   if(!plans.length)return ''
   const sum=plans.reduce((n,p)=>n+p.amount,0)
-  return `<div class="shareTotals"><b>${plans.length} active SIP${plans.length===1?'':'s'} · ${s.currency} ${s.mask?'••••':money(sum,s.currency)} monthly</b><small>Next scheduled date · ${plans.map(p=>p.due).sort()[0]}</small></div>`
+  return `<div class="shareTotals"><b>${plans.length} active SIP${plans.length===1?'':'s'} · ${s.currency} ${s.mask?'••••':displayMoney(s,sum)} monthly</b><small>Next scheduled date · ${plans.map(p=>p.due).sort()[0]}</small></div>`
 }
 export function sipDetails(s,a,native=false){
   if(!a?.sips)return ''
@@ -74,6 +74,12 @@ export function sipDetails(s,a,native=false){
     return `<small>${esc(p.status)} SIP · ${code} ${amount}/month${due?' · '+due:''}</small>`+
       (native?`<small>Start ${esc(p.start)} · End ${esc(p.end)}${p.ceased?' · Ceased '+esc(p.ceased):''}</small>`:'')
   }).join('')
+}
+function displayMoney(s,n){
+  if(s.tab==='assets'&&s.currency==='INR'&&!s.exactRupees&&Math.abs(n)>=100000){
+    return money(n/100000,'INR')+' lakh'
+  }
+  return money(n,s.currency)
 }
 function assetRows(s,assets){
   if(!assets.length)return rows(s,assets,true)
@@ -91,12 +97,12 @@ function assetRows(s,assets){
     return `<details class="assetGroup" data-kind="${esc(kind)}"><summary class="row">
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
       <span class="grow"><b>${esc(labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
-      <strong>${s.mask?'••••':money(sum,s.currency)}</strong>${i('right',16)}</summary>
+      <strong>${s.mask?'••••':displayMoney(s,sum)}</strong>${i('right',16)}</summary>
       ${kind==='Fund'?sipSummary(s,items):''}${rows(s,items,true)}</details>`
   }).join('')
 }
 function shareGroup(s,stocks){
-  const fmt=n=>s.mask?'••••':money(n,s.currency)
+  const fmt=n=>s.mask?'••••':displayMoney(s,n)
   const positions=stocks.map(a=>{
     const h=a.holding,q=h?.quantity
     const value=convert(s,a.value,a.currency)
@@ -134,7 +140,7 @@ export function rows(s,items,asset=false){
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
-      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':money(convert(s,asset?balance(s.data,it):it.amount,it.currency),s.currency)}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
+      <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
     </button>`
   }).join('')
 }
@@ -181,7 +187,7 @@ export function filtered(s){
 }
 export function screen(s){
   const t=summary(s,s.month),assets=s.data.assets.filter(a=>s.fx||a.currency===s.currency)
-  const fmt=n=>s.mask?'••••':money(n,s.currency)
+  const fmt=n=>s.mask?'••••':displayMoney(s,n)
   const here=s.tab,home=here==='home',asset=here==='assets',n=s.data.reviews.length
   const tab=nav.find(l=>l[0]===here)
   const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Net cash flow',t.income-t.expense]]
@@ -195,7 +201,7 @@ export function screen(s){
     ${asset?'':imports(s)}
     ${home?`<div class="grid lower"><section class="card"><div class="line"><h2>Recent transactions</h2><button data-tab="flow" class="textbtn">View all ${i('right',16)}</button></div>
     ${rows(s,transactions(s).slice(0,5))}</section>${allocation(s,assets,fmt)}</div>`:
-    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2><small>${s.currency}</small></div>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
+    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
       <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses']],s.filter)}</select></div>
       <div id="results">${rows(s,filtered(s))}</div></section>`}
