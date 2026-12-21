@@ -41,9 +41,11 @@ test('all three tabs are navigable from empty workspaces and expose install and 
   }
 })
 
-test('dashboard reports currency-specific net worth, six months of activity and newest entries first', () => {
+test('dashboard hides net worth and reports six months of activity and newest entries first', () => {
   const doc = render()
-  assert.match(doc.querySelector('.amount').textContent, /AED 2,286\.85/)
+  assert.equal(doc.querySelector('.worth'), null)
+  assert.doesNotMatch(doc.body.textContent, /Net worth|2,286\.85/)
+  assert.ok(doc.querySelector('[data-act="mask"]'))
   assert.deepEqual(contents(doc, '.metrics b'), ['2,000.00', '88.15'])
   assert.deepEqual(contents(doc, '.row b'), ['Payday', 'Market'])
   assert.match(doc.querySelector('[data-act="reviews"]').textContent, /1 Gmail alert needs review/)
@@ -97,7 +99,8 @@ test('converts all accounts and activity in both directions without changing ori
   const fx={rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9},date:'2026-12-20'}
   const s=state({fx})
   const before=JSON.stringify(s.data)
-  assert.match(dom(screen(s)).querySelector('.amount').textContent,/AED 7,225\.11/)
+  assert.doesNotMatch(dom(screen(s)).body.textContent,/Net worth|7,225\.11/)
+  assert.equal(contents(render({fx,tab:'assets'}),'.stats strong')[2],'7,225.11')
   assert.deepEqual(contents(render({fx,tab:'assets'}),'button.row strong'),['2,500.00','213.15','4,938.26'])
   assert.deepEqual(contents(render({fx,tab:'flow'}),'.stats strong'),['2,000.00','92.15','1,907.85'])
   assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'button.row strong'),['62,500.00','5,328.75','1.23 lakh'])

@@ -17,7 +17,6 @@ const brand=`<div class="brand"><img src="/mark.svg" alt="" width="39" height="3
 export const tool=(act,label,symbol=act)=>`<button type="button" data-act="${act}" class="tool" title="${label}" aria-label="${label}">${i(symbol)}</button>`
 export const addButton=(asset=false)=>`<button class="primary" data-act="${asset?'asset':'entry'}">${i('plus')}Add ${asset?'asset':'transaction'}</button>`
 const nav=[['home','Dashboard','Dashboard'],['assets','Asset management','Assets'],['flow','Income & expenses','Income & expenses']]
-const waves=`<svg class="waves" viewBox="0 0 560 320" preserveAspectRatio="none" aria-hidden="true" fill="none">${Array.from({length:40},(_,j)=>`<path d="M -10 ${280+j*3} C210 ${345-j*3} 205 ${54+j*6} 364 ${130+j*4} S 510 ${-18+j*6} 610 ${-32+j*4}" stroke="#bcf7bb" stroke-width=".9" opacity="${.18+(j%6)*.027}"/>`).join('')}</svg>`
 export function login(reason=''){
   return `<main class="login"><section class="poster">${brand}
     <div class="art"><svg class="terrain" viewBox="0 0 680 560" role="img" aria-label="Rising sun above layered green hills">
@@ -144,16 +143,11 @@ export function rows(s,items,asset=false){
     </button>`
   }).join('')
 }
-function worth(s,t,fmt){
-  return `<section class="worth card">${waves}<div class="line start"><h2>Net worth</h2>${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}</div>
-  <div class="amount"><span>${s.currency}</span> ${fmt(t.net)}</div>
-  <div class="breakdown"><div><small>${i('assets',16)}Total assets</small><b>${fmt(t.assets)}</b></div><div><small>${i('card',16)}Liabilities</small><b>${fmt(t.liabilities)}</b></div></div></section>`
-}
 function trend(s,t,fmt){
   const periods=Array.from({length:6},(_,j)=>shift(s.month,j-5))
   const stats=periods.map(m=>summary(s,m))
   const max=Math.max(...stats.flatMap(t=>[t.income,t.expense]))
-  return `<section class="card cash"><div class="line"><h2>Cash flow</h2><small>6 months · ${s.currency}</small></div>
+  return `<section class="card cash"><div class="line"><h2>Cash flow</h2><div class="line"><small>6 months · ${s.currency}</small>${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}</div></div>
     <div class="metrics"><div><small><span class="dot"></span>Income</small><b>${fmt(t.income)}</b></div>
     <div><small><span class="dot orange"></span>Expenses</small><b>${fmt(t.expense)}</b></div></div>
     <div class="graph">${periods.map((m,j)=>`<button data-act="period" data-month="${m}" aria-label="${monthName(m)}, income ${fmt(stats[j].income)}, expenses ${fmt(stats[j].expense)}" title="${monthName(m)} · +${fmt(stats[j].income)} / −${fmt(stats[j].expense)}">
@@ -210,7 +204,7 @@ export function screen(s){
     ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
     ${assets.filter(a=>a.emi?.due&&a.value>0&&a.emi.due<=today()).map(a=>`<button class="callout" data-act="emi" data-id="${esc(a.id)}">${i('card')} ${esc(a.name)} · EMI due ${a.emi.due} · ${s.currency} ${fmt(convert(s,installment(a),a.currency))} · Confirm payment ${i('right')}</button>`).join('')}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
-    ${home?`<div class="grid first">${worth(s,t,fmt)}${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
+    ${home?`<div class="grid">${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
     ${asset?'':imports(s)}
     ${home?`<div class="grid lower"><section class="card"><div class="line"><h2>Recent transactions</h2><button data-tab="flow" class="textbtn">View all ${i('right',16)}</button></div>
     ${rows(s,transactions(s).slice(0,5))}</section>${allocation(s,assets,fmt)}</div>`:
