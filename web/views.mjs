@@ -181,7 +181,7 @@ function imports(s){
   const mail=s.mail
   const problem=mail?.unavailable||mail?.lastError
   const mode=mail?.unavailable?'Unavailable':mail?.lastError?'Check sync':
-    !mail?.connected?'Connect':mail.auto?'Auto-save':'Review only'
+    !mail?.connected?'Connect':typeof mail.auto!=='boolean'?'Connected':mail.auto?'Auto-save':'Review only'
   const detail=problem?'Check Gmail sync':!mail?.connected?'Connect bank alerts':
     mode+' · '+(mail.hasMore?'Catching up':'Every 15 min')
   const cards=[

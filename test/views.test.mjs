@@ -163,6 +163,7 @@ test('foreign assets show their original value only when visible and converted',
 test('Gmail import mode and failures are visible on mobile and desktop', () => {
   for(const tab of ['home','flow']){
     for(const [mail,compact,detail] of [
+      [{connected:true},'Connected','Connected · Every 15 min'],
       [{connected:true,auto:true},'Auto-save','Auto-save · Every 15 min'],
       [{connected:true,auto:false},'Review only','Review only · Every 15 min'],
       [{connected:true,auto:true,lastError:'Expired'},'Check sync','Check Gmail sync'],
