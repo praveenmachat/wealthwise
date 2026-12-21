@@ -178,7 +178,20 @@ function allocation(s,assets,fmt){
     </div></section>`
 }
 function imports(s){
-  return `<div class="imports">${[['sms','Paste SMS','Bank or credit card alert','mint'],['image','Scan image','Paste or upload a receipt','lilac'],['mail','Gmail sync',s.mail?.connected?'Connected · Every 15 min':'Connect bank alerts','peach']].map(([a,title,sub,color])=>`<button class="card" data-act="${a}"><span class="symbol ${color}">${i(a,22)}</span><span class="grow"><b>${title}</b><small>${sub}</small></span>${i('right',18)}</button>`).join('')}</div>`
+  const mail=s.mail
+  const problem=mail?.unavailable||mail?.lastError
+  const mode=mail?.unavailable?'Unavailable':mail?.lastError?'Check sync':
+    !mail?.connected?'Connect':mail.auto?'Auto-save':'Review only'
+  const detail=problem?'Check Gmail sync':!mail?.connected?'Connect bank alerts':
+    mode+' · '+(mail.hasMore?'Catching up':'Every 15 min')
+  const cards=[
+    ['sms','Paste SMS','Bank or credit card alert','Bank alert','mint'],
+    ['image','Scan image','Paste or upload a receipt','Receipt','lilac'],
+    ['mail','Gmail sync',detail,mode,problem?'peach':mail?.connected?'mint':'peach']
+  ]
+  return `<div class="imports">${cards.map(([a,title,sub,short,color])=>
+    `<button class="card" data-act="${a}"><span class="symbol ${color}">${i(a,22)}</span><span class="grow"><b>${title}</b><small class="detail">${sub}</small><small class="compact">${short}</small></span>${i('right',18)}</button>`
+  ).join('')}</div>`
 }
 export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&(s.fx||x.currency===s.currency)).sort((a,b)=>b.date.localeCompare(a.date))
 export function filtered(s){

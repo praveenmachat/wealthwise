@@ -74,6 +74,7 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .bars span+span{background:#ef9a70}
 .emptyGraph{position:absolute;pointer-events:none;top:38%;left:50%;transform:translate(-50%,-50%);background:white;border:1px solid var(--border);color:var(--muted);font-size:13px;padding:5px 12px;border-radius:24px;white-space:nowrap}
 .imports{grid-template-columns:repeat(3,minmax(0,1fr))}
+.imports .grow .compact{display:none}
 .imports button,.row{width:100%;justify-content:flex-start;text-align:left;gap:14px}
 .imports button{border-radius:17px;padding:20px 21px}
 .imports button:hover{border-color:#a7c9b9;transform:translateY(-1px)}
@@ -176,7 +177,8 @@ body.busy button{cursor:wait}
  .breakdown small{font-size:12px}.breakdown b{font-size:17px}.breakdown>div+div{padding-left:17px}
  .card{border-radius:17px}.cash{padding-top:13px}.bars{height:70px}
  .imports{gap:9px}.imports button{border-radius:15px;align-items:center;padding:16px 4px;gap:9px;font-size:13px}
- .imports small{display:none}.imports .symbol{height:40px;width:40px;border-radius:13px}
+ .imports .grow{text-align:center}.imports .grow .detail{display:none}
+ .imports .grow .compact{display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere}.imports .symbol{height:40px;width:40px;border-radius:13px}
  .row{gap:10px;font-size:14px}.row>svg{display:none}.row .symbol{width:36px;height:36px}.row small{font-size:12px}
  h2{font-size:17px}.textbtn{font-size:13px}
  .filters{gap:8px}.filters input,.filters select{padding-inline:8px}.filters select{max-width:114px}.filters label{gap:1px;padding-left:10px}

@@ -159,3 +159,19 @@ test('foreign assets show their original value only when visible and converted',
  assert.deepEqual(contents(dom(screen(s)),'.originalValue'),['₹2,25,233.00 · Original value'])
  assert.equal(dom(screen({...s,mask:true})).querySelector('.originalValue'),null)
 })
+
+test('Gmail import mode and failures are visible on mobile and desktop', () => {
+  for(const tab of ['home','flow']){
+    for(const [mail,compact,detail] of [
+      [{connected:true,auto:true},'Auto-save','Auto-save · Every 15 min'],
+      [{connected:true,auto:false},'Review only','Review only · Every 15 min'],
+      [{connected:true,auto:true,lastError:'Expired'},'Check sync','Check Gmail sync'],
+      [{connected:false},'Connect','Connect bank alerts'],
+      [{unavailable:true},'Unavailable','Check Gmail sync']
+    ]){
+      const card=render({tab,mail}).querySelector('button[data-act="mail"]')
+      assert.equal(card.querySelector('.compact').textContent,compact)
+      assert.equal(card.querySelector('.detail').textContent,detail)
+    }
+  }
+})

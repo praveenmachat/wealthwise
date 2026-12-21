@@ -87,7 +87,9 @@ async function reload(){
   Object.assign(s,row)
   void refreshFx()
   draw()
-  try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){if(e.status!==401)notify('Gmail settings are temporarily unavailable.')}
+  try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){
+    if(e.status!==401){s.mail={unavailable:true};draw();notify('Gmail settings are temporarily unavailable.')}
+  }
 }
 async function save(action){
   apply(s.data,action)
@@ -187,9 +189,25 @@ function parseText(value,source){
   entryForm({...draft,source})
 }
 function smsForm(){
-  modal('Paste SMS',`<form><label>Bank or credit card message<textarea name="message" rows="6" required maxlength="16000" placeholder="Paste one completed transaction here"></textarea></label>
+  modal('Paste SMS',`<form><label>Bank or credit card message<textarea name="message" id="smsText" autocomplete="off" spellcheck="false" rows="6" required maxlength="16000" placeholder="Paste one completed transaction here"></textarea></label>
     <small>The original message stays on this device. Do not paste a PIN or verification code.</small>
+    ${navigator.clipboard?.readText?btn('Paste from clipboard','pasteSms','secondary'):''}
     ${btn('Review transaction')}</form>`,f=>parseText(f.message,'sms'))
+}
+async function pasteSms(){
+  const field=$('#smsText')
+  if(!field)return
+  let value
+  try{value=await navigator.clipboard.readText()}catch{
+    field.focus()
+    throw new Error('Clipboard access is unavailable. Touch and hold the message box to paste manually.')
+  }
+  if(!field.isConnected)return
+  if(!value.trim())throw new Error('Copy a bank or card message first.')
+  if(value.length>16000)throw new Error('Copy just one transaction alert and try again.')
+  if(field.value.trim()&&field.value!==value&&!confirm('Replace the text in the message box?'))return
+  field.value=value
+  parseText(value,'sms')
 }
 function reviewAssets(text){
   const entries=drafts(text,s.currency)
@@ -296,6 +314,7 @@ async function click(b){
       if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
       break
     case 'sms':smsForm();break
+    case 'pasteSms':await pasteSms();break
     case 'image':imageForm();break
     case 'clipboard':{
       for(const item of await navigator.clipboard.read()){
@@ -306,7 +325,7 @@ async function click(b){
     }
     case 'reviews':reviewList();break
     case 'review':entryForm(s.data.reviews.find(t=>t.id===key),true);break
-    case 'mail':s.mail=await api('gmail',{action:'status'});gmailForm();break
+    case 'mail':s.mail=await api('gmail',{action:'status'});draw();gmailForm();break
     case 'sync':case 'disconnect':{
       if(act==='disconnect'&&!confirm('Stop automatic imports and remove the Gmail connection? Saved entries will remain.'))return
       const m=await api('gmail',{action:act});sheet.close();await reload();notify(m.message||'Updated.');break
@@ -350,7 +369,11 @@ document.addEventListener('paste',e=>{
   if(file?.type.startsWith('image/')){e.preventDefault();run(()=>scan(file));return}
   if(!sheet.open&&!e.target.closest('input,textarea,select')){
     const text=e.clipboardData?.getData('text/plain')
-    if(text){e.preventDefault();smsForm();$('textarea').value=text.slice(0,16000)}
+    if(text){
+      e.preventDefault()
+      if(text.length>16000)return notify('Copy just one transaction alert and try again.')
+      smsForm();$('#smsText').value=text
+    }
   }
 })
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e})
@@ -365,6 +388,15 @@ if(query.size)history.replaceState(null,'','/')
 try{sessionStorage.removeItem('ww-next-session');localStorage.removeItem('ww-next-session')}catch{}
 try{
   await reload()
+  // Shortcuts may open an empty form only. Reading the clipboard needs a separate tap.
+  if(s.data&&!sheet.open){
+    switch(query.get('action')){
+      case 'sms':smsForm();break
+      case 'image':imageForm();break
+      case 'entry':entryForm();break
+      case 'assets':s.tab='assets';draw();break
+    }
+  }
   if(query.has('gmail'))notify(query.get('gmail')==='connected'?'Gmail connected. New bank emails will be checked automatically.':'Gmail was not connected. Check the selected Google account and try again.')
 }catch(e){
   signedOut(query.get('login')==='error'?'Sign-in failed. Select the owner Google account and try again.':e.status===401?'':e.message)

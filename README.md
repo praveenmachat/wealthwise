@@ -2,6 +2,14 @@
 
 Personal PWA with Google owner sign-in and separate opt-in Gmail scanning. Netlify serves web/ and the server-side endpoints. The service worker caches only the application shell. Financial records need an internet connection.
 
+## On your phone
+
+Open the site, choose Install app and sign in with the owner Google account. On launchers that support shortcuts, press and hold the installed icon to open Paste SMS, Scan image, Add transaction or Assets while signed in.
+
+- Use Paste SMS for one completed alert. Paste into the box or tap Paste from clipboard to go straight to review. No shortcut reads the clipboard by itself.
+- Use Scan image on Dashboard or Income & expenses for receipts and transaction screenshots. Scan asset in Assets updates balances without creating transactions.
+- Open Gmail sync to choose sender addresses, confirm the last scan and set the saving mode. Auto-save records clear alerts. Review only queues every detected transaction. Check sync means a recent scan needs attention.
+
 ## Run and build
 
 Use Node 24, npm install, npm test and npm run build. Use Netlify Dev with development-only credentials for a local integration. The build creates PNG icons and copies the font, English OCR model and WASM workers to web/. Receipt scans stay in the browser.
@@ -11,5 +19,5 @@ Use Node 24, npm install, npm test and npm run build. Use Netlify Dev with devel
 - Configure APP_URL as the exact production origin without a trailing slash. Register APP_URL/api/gmail/callback for the Google web OAuth client. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OWNER_EMAIL and a random 32-byte base64 TOKEN_ENCRYPTION_KEY on the server. The address must match the verified Google account. Sign-in uses OpenID email and a 30-day HTTP-only cookie. Mailbox consent is independent.
 - Production uses WW_STORAGE=supabase, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY and a random 48-byte base64url WW_STORE_TOKEN. Keep all secrets in environment settings. Install database/private.sql and then database/guard.sql once in an empty project with only the token's SHA-256 hex digest substituted. Never expose ww_private as an API schema. The server checks ownership and sends its own credential, ignoring client-supplied credentials. A private document and conditional revisions prevent silent overwrites. Preview stores are isolated. Do not switch providers to recover from a failed write.
 - Optional BANK_SENDERS holds a comma-separated list of suggested addresses, shown only to the owner. Use the Gmail sync dialog to choose verified sender addresses and grant read-only Gmail access. New matching alerts are scanned every 15 minutes in production, up to ten messages per batch. Messages that cannot be verified or do not look transactional are skipped. Clear alerts can post automatically. Uncertain amounts, possible duplicates and mismatched account balances require review. No automatic backfill. No email attachments are imported.
-- Transactions update cash flow in the selected currency. Linking to a bank account, cash or credit card also changes the corresponding balance. Enter balances before linked transactions. The dashboard shows current net worth and selected-month income and expenses. Currency views are separate. No exchange rates are assumed.
+- Transactions update cash flow in the selected currency. Linking to a bank account, cash or credit card also changes the corresponding balance. Enter balances before linked transactions. The dashboard shows current net worth and selected-month income and expenses. Totals use the selected display currency when exchange rates are available. Otherwise only entries in the selected currency are included.
 - The personal document has a 4 MB ledger limit. The app does not include stock price feeds or automated transfers. Tests use synthetic examples and mocked identity, email and storage services.
