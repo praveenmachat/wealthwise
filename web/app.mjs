@@ -1,6 +1,6 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply} from './ledger.mjs'
-import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails} from './views.mjs'
+import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue} from './ledger.mjs'
+import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -100,7 +100,7 @@ async function save(action){
     s.q='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -118,6 +118,54 @@ function emiForm(a){
     <small>Check this estimate against your statement. Confirmation updates the loan only. Record the bank debit separately if missing.</small>
     ${btn('I confirm this EMI was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'emi',id:a.id,due,value:Number(f.value)}))
 }
+function sipForm(a,j){
+  const p=a?.sips?.[j]
+  if(!p||!sipDue(p))throw Error('This SIP instalment is no longer due. Refresh to check.')
+  const possible=s.data.transactions.filter(t=>t.currency===a.currency&&t.type==='expense'&&t.amount===p.amount&&Math.abs(Date.parse(t.date)-Date.parse(p.due))<=7*86400000)
+  modal('Confirm SIP payment',`<form>
+    <b>${esc(a.name)} · ${esc(p.due)}</b>
+    <p>Was the SIP instalment of ${esc(a.currency)} ${money(p.amount,a.currency)} paid?</p>
+    <p>${possible.length?'Possible matching expenses: '+possible.map(t=>esc(t.title)+' ('+esc(t.date)+')').join(', '):'No matching expense found within 7 days. Verify payment with your bank.'}</p>
+    ${input('value','Current fund value after payment ('+a.currency+')',Number((a.value+p.amount).toFixed(2)),amount+' min="0"')}
+    <small>This estimate adds the instalment to your last recorded value. Check the latest fund balance; if it already includes this payment, enter that value instead. Confirmation updates the fund and schedule only. Record the bank debit separately if missing.</small>
+    ${btn('I confirm this SIP was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'sip',id:a.id,plan:j,due:p.due,value:Number(f.value)}))
+}
+function sipSetupForm(a,j){
+  const p=a?.sips?.[j]
+  if(!p||p.status!=='Active')throw Error('This SIP plan is no longer active.')
+  modal('SIP payment reminder',`<form><b>${esc(a.name)}</b>
+    ${input('amount','Monthly SIP amount ('+a.currency+')',p.amount,amount+' min="0.01"')}
+    ${input('due','Next instalment date',nextSip(p)||'', 'type="date" required min="1900-01-01" max="'+esc(p.end||'9999-12-31')+'"')}
+    <small>Choose the next instalment still awaiting payment. The app will ask you to confirm on that date and each month thereafter.</small>
+    ${btn('Save reminder')}</form>`,async f=>save({op:'sipSetup',id:a.id,plan:j,settings:{amount:Number(f.amount),due:f.due}}))
+}
+// Both manual and screenshot-created funds use the same investment fields.
+function fundInputs(suffix='',selected=''){
+  return `<div class="fundFields" hidden>
+    ${select('fundType'+suffix,'Investment method',[['','Choose SIP or Lump sum'],['sip','SIP (monthly)'],['lumpSum','Lump sum']],selected)}
+    <div class="pair sipFields" hidden>
+      ${input('sipAmount'+suffix,'Monthly instalment','',amount+' min="0.01"')}
+      ${input('sipDue'+suffix,'Next instalment date','','type="date" required min="1900-01-01" max="9999-12-31"')}
+    </div>
+  </div>`
+}
+function fundHint(form,suffix,visible){
+  const type=form.elements['fundType'+suffix]
+  if(!type)return
+  const box=type.closest('.fundFields'),sip=box.querySelector('.sipFields')
+  box.hidden=type.disabled=!visible
+  type.required=visible
+  sip.hidden=!visible||type.value!=='sip'
+  for(const key of ['sipAmount','sipDue']){
+    const el=form.elements[key+suffix]
+    el.disabled=sip.hidden
+    el.required=!sip.hidden
+  }
+}
+function fundPayload(f,suffix=''){
+  const type=f['fundType'+suffix]
+  return type?{fundType:type,...(type==='sip'?{sipPlan:{amount:Number(f['sipAmount'+suffix]),due:f['sipDue'+suffix]}}:{})}:{}
+}
 let lastDay=today()
 setInterval(()=>{if(s.data&&!sheet.open&&!busy&&today()!==lastDay){lastDay=today();draw()}},30000)
 function assetForm(a){
@@ -125,20 +173,26 @@ function assetForm(a){
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
     <div class="pair">${select('kind','Type',kinds,a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
+    ${a?.sips?.length?'':fundInputs('',a?.fundType||'')}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
     ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
     ${input('remarks','Remarks',a?.remarks||'','maxlength="250" placeholder="Optional"')}
     ${sipDetails(s,a,true)}
+    ${(a?.sips||[]).map((p,j)=>p.status==='Active'?`<button type="button" class="secondary" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${p.due?'Edit':'Set'} SIP reminder · ${esc(a.currency)} ${money(p.amount,a.currency)}</button>`:'').join('')}
     ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
-    const item={...f,id:a?.id||id(),value:Number(f.value),last4:f.last4||''}
+    const {fundType,sipAmount,sipDue,...base}=f
+    const item={...base,...fundPayload(f),id:a?.id||id(),value:Number(f.value),last4:f.last4||''}
     await save({op:'asset',item})
   })
   assetHint()
 }
 function assetHint(){
-  const el=$('#assetForm').elements,kind=el.kind.value
+  const form=$('#assetForm')
+  if(!form)return
+  const el=form.elements,kind=el.kind.value
+  fundHint(form,'',kind==='Fund')
   const link=['Bank','Credit card','Cash'].includes(kind)
   $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Amount owed':'Current value'
   el.debitLast4.parentElement.hidden=el.debitLast4.disabled=kind!=='Bank'
@@ -222,6 +276,7 @@ function reviewAssets(text){
       ${input('name'+j,'Name',d.name,'maxlength="120"')}
       ${input('digits'+j,'Last 4 digits (optional)',d.last4,'maxlength="4" pattern="[0-9]{4}" inputmode="numeric"')}
       ${input('amount'+j,'Current value or amount owed',d.value??'',amount)}
+      ${fundInputs(j)}
       ${d.note?`<small>${esc(d.note)}</small>`:''}</fieldset>`
   }).join('')
   modal('Review assets',`<form id="snapshots"><small>Check the account and value. Updates adjust today’s balance without adding income or expenses.</small>${fields}${btn('Save assets')}</form>`,async values=>{
@@ -231,7 +286,7 @@ function reviewAssets(text){
       if(key==='skip')return
       const old=s.data.assets.find(a=>a.id===key)
       const value=Number(values['amount'+j])
-      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,kind:values['kind'+j],currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value})
+      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,kind:values['kind'+j],currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value,...fundPayload(values,j)})
     })
     await save({op:'snapshot',rows})
   })
@@ -251,9 +306,12 @@ function reviewAssets(text){
       els['name'+j].required=true
       els['amount'+j].disabled=target.value==='skip'
       els['amount'+j].min=a&&['Bank','Cash','Credit card'].includes(a.kind)?'-9999999999999':'0'
+      fundHint($('#snapshots'),j,target.value==='new'&&els['kind'+j].value==='Fund')
       if(a&&a.currency!==d.currency)prior.textContent+=' Different currency detected. Verify the amount.'
     }
     target.onchange=refresh
+    els['kind'+j].onchange=refresh
+    els['fundType'+j].onchange=refresh
     refresh()
   })
   sheet.scrollTop=0
@@ -309,6 +367,8 @@ async function click(b){
     case 'refresh':sheet.close();await reload();notify('Up to date.');break
     case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
+    case 'sip':sipForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
+    case 'sipSetup':sipSetupForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
     case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
       if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
@@ -356,7 +416,7 @@ document.addEventListener('change',e=>{
   if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
   if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
   if(el.id==='filter'){s.filter=el.value;draw()}
-  if(el.name==='kind')assetHint()
+  if(el.form?.id==='assetForm'&&['kind','fundType'].includes(el.name))assetHint()
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
     if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')

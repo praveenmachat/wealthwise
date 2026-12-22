@@ -129,8 +129,32 @@ export function warningsFor(data, item, reportedBalance = null) {
   return warnings
 }
 
+// Monthly dates retain the original day even when a short month is clamped.
+export function monthlyDate(date,day,offset=1){
+  const [y,m]=date.split('-').map(Number)
+  const month=m-1+offset
+  return new Date(Date.UTC(y,month,Math.min(day,new Date(Date.UTC(y,month+1,0)).getUTCDate()))).toISOString().slice(0,10)
+}
+const dubaiToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
+export function sipDue(plan,date=dubaiToday()){
+  return plan.status==='Active'&&validDate(plan.due)&&plan.due<=date&&(!plan.end||plan.due<=plan.end)
+}
+export function sipNeedsSetup(plan,date=dubaiToday()){
+  return plan.status==='Active'&&!Object.hasOwn(plan,'due')&&(!plan.end||date<=plan.end)
+}
+function sipSettings(input,prior){
+  fields(input,['amount','due'])
+  check(cents(input.amount)>0,'Enter a SIP instalment amount greater than zero.')
+  check(validDate(input.due),'Enter a valid next SIP instalment date.')
+  check(!prior?.start||input.due>=prior.start,'Choose a date on or after the SIP start date.')
+  check(!prior?.end||input.due<=prior.end,'The next instalment must be on or before the SIP end date.')
+  check(!(prior?.history||[]).some(h=>h.due>=input.due),'Choose a date after the last confirmed SIP instalment.')
+  const originalDay=prior?.day||Number(prior?.start?.slice(-2))
+  const day=originalDay&&monthlyDate(input.due,originalDay,0)===input.due?originalDay:Number(input.due.slice(-2))
+  return {...(prior||{status:'Active',start:input.due,history:[]}),amount:input.amount,due:input.due,day}
+}
 function assetRecord(data, input) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
@@ -145,8 +169,20 @@ function assetRecord(data, input) {
   }
   if(old?.emi)check(kind===old.kind&&code===old.currency,'Keep the scheduled loan type and currency.')
   if(old?.sips)check(kind===old.kind&&code===old.currency,'Keep the scheduled fund type and currency.')
+  let fundType=kind==='Fund'?old?.fundType:undefined,sips=old?.sips
+  if(input.fundType!==undefined){
+    check(kind==='Fund'&&['sip','lumpSum'].includes(input.fundType),'Choose SIP or Lump sum for the mutual fund.')
+    check(!sips?.length||input.fundType==='sip','Keep the existing SIP plans. Manage each plan separately.')
+    fundType=input.fundType
+  }
+  if(input.sipPlan!==undefined){
+    check(kind==='Fund'&&fundType==='sip'&&!sips?.length,'Set up or edit the existing SIP separately.')
+    sips=[sipSettings(input.sipPlan)]
+  }
+  if(!old&&kind==='Fund')check(fundType,'Choose SIP or Lump sum for the mutual fund.')
+  if(fundType==='sip')check(sips?.length>0,'Enter the SIP instalment amount and next instalment date.')
   const remarks=input.remarks??old?.remarks
-  return { ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(old?.sips?{sips:old.sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -182,6 +218,28 @@ export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 export function apply(data, action) {
+  if(action?.op==='sipSetup'||action?.op==='sip'){
+    fields(action,action.op==='sipSetup'?['op','id','plan','settings']:['op','id','plan','due','value'])
+    const fund=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Fund')
+    check(Number.isInteger(action.plan)&&action.plan>=0,'Select a SIP plan.')
+    const plan=fund?.sips?.[action.plan]
+    check(plan?.status==='Active','This SIP plan is no longer active.')
+    let updated,value=fund.value
+    if(action.op==='sipSetup'){
+      updated=sipSettings(action.settings,plan)
+    }else{
+      const today=dubaiToday()
+      check(sipDue(plan,today)&&plan.due===action.due,'This SIP instalment is not due or was already confirmed.')
+      check(cents(action.value)>=0,'Enter a nonnegative current fund value.')
+      check(cents(plan.amount)>0,'Check the SIP amount.')
+      const next=monthlyDate(plan.due,plan.day)
+      const complete=plan.end&&next>plan.end
+      value=action.value
+      updated={...plan,due:complete?null:next,status:complete?'Completed':'Active',
+        history:[...(plan.history||[]),{due:plan.due,confirmed:today,amount:plan.amount,before:fund.value,after:value}]}
+    }
+    return {...data,assets:data.assets.map(a=>a===fund?{...a,value,fundType:'sip',sips:a.sips.map((p,i)=>i===action.plan?updated:p)}:a)}
+  }
   if(action?.op==='emi'){
     fields(action,['op','id','due','value'])
     const loan=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Loan')

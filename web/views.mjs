@@ -1,5 +1,5 @@
 import {icon as i} from './icons.mjs'
-import {installment,currencies,totals,balance} from './ledger.mjs'
+import {installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -52,11 +52,14 @@ function summary(s,month){
   return result
 }
 export function nextSip(p,date=today()){
-  if(p.status!=='Active'||date>p.end)return null
+  if(p.status!=='Active')return null
+  if(Object.hasOwn(p,'due'))return p.due
+  if(p.end&&date>p.end)return null
   if(date<=p.start)return p.start
-  const day=p.start.slice(-2),month=date.slice(0,7)
-  const next=(date.slice(-2)>day?shift(month,1):month)+'-'+day
-  return next<=p.end?next:null
+  const day=Number(p.start.slice(-2))
+  const candidate=monthlyDate(date,day,0)
+  const next=candidate<date?monthlyDate(date,day,1):candidate
+  return !p.end||next<=p.end?next:null
 }
 function sipSummary(s,items){
   const plans=items.flatMap(a=>(a.sips||[]).map(p=>({due:nextSip(p),amount:convert(s,p.amount,a.currency)}))).filter(p=>p.due)
@@ -65,13 +68,14 @@ function sipSummary(s,items){
   return `<div class="shareTotals"><b>${plans.length} active SIP${plans.length===1?'':'s'} · ${s.currency} ${s.mask?'••••':displayMoney(s,sum)} monthly</b><small>Next scheduled date · ${plans.map(p=>p.due).sort()[0]}</small></div>`
 }
 export function sipDetails(s,a,native=false){
-  if(!a?.sips)return ''
+  if(!a?.sips?.length)return a?.kind==='Fund'&&a.fundType==='lumpSum'?'<small>Lump sum</small>':''
   return a.sips.map(p=>{
     const code=native?a.currency:s.currency
     const amount=s.mask?'••••':money(native?p.amount:convert(s,p.amount,a.currency),code)
     const due=nextSip(p)
-    return `<small>${esc(p.status)} SIP · ${code} ${amount}/month${due?' · '+due:''}</small>`+
-      (native?`<small>Start ${esc(p.start)} · End ${esc(p.end)}${p.ceased?' · Ceased '+esc(p.ceased):''}</small>`:'')
+    return `<small>${esc(p.status)} SIP · ${code} ${amount}/month${due?' · Next '+esc(due):''}</small>`+
+      (native?`<small>Start ${esc(p.start)}${p.end?' · End '+esc(p.end):''}${p.ceased?' · Ceased '+esc(p.ceased):''}</small>`+
+      (p.history||[]).map(h=>`<small>Paid ${esc(h.due)} · confirmed ${esc(h.confirmed)} · ${esc(a.currency)} ${s.mask?'••••':money(h.amount,a.currency)}</small>`).join(''):'')
   }).join('')
 }
 function displayMoney(s,n){
@@ -203,6 +207,11 @@ export function screen(s){
     <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
     ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
     ${assets.filter(a=>a.emi?.due&&a.value>0&&a.emi.due<=today()).map(a=>`<button class="callout" data-act="emi" data-id="${esc(a.id)}">${i('card')} ${esc(a.name)} · EMI due ${a.emi.due} · ${s.currency} ${fmt(convert(s,installment(a),a.currency))} · Confirm payment ${i('right')}</button>`).join('')}
+    ${s.data.assets.filter(a=>a.kind==='Fund').flatMap(a=>(a.sips||[]).map((p,j)=>{
+      if(sipDue(p))return `<button class="callout" data-act="sip" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · SIP due ${esc(p.due)} · ${esc(a.currency)} ${s.mask?'••••':money(p.amount,a.currency)} · Confirm payment ${i('right')}</button>`
+      if(sipNeedsSetup(p))return `<button class="callout" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · Set SIP payment reminder ${i('right')}</button>`
+      return ''
+    })).join('')}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     ${home?`<div class="grid">${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
     ${asset?'':imports(s)}
