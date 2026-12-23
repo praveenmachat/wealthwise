@@ -1,4 +1,4 @@
-const cacheName='wealthwise-private-16'
+const cacheName='wealthwise-private-17'
 const files=['/','/style.css','/mark.svg','/app.mjs','/views.mjs','/icons.mjs','/ledger.mjs','/parse.mjs','/ocr.mjs','/asset-scan.mjs','/manifest.webmanifest','/icon-192.png','/icon-512.png']
 self.addEventListener('install', e=>e.waitUntil((async()=>{
   const c=await caches.open(cacheName)
@@ -15,3 +15,4 @@ self.addEventListener('fetch', e=>{
   if(e.request.method!=='GET'||url.origin!==self.location.origin||url.search||!files.concat('/manrope.woff2').includes(url.pathname))return
   e.respondWith(fetch(e.request).catch(async()=>await caches.match(e.request)||Response.error()))
 })
+

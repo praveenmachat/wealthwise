@@ -1,5 +1,5 @@
 import {icon as i} from './icons.mjs'
-import {installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup} from './ledger.mjs'
+import {installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -67,8 +67,17 @@ function sipSummary(s,items){
   const sum=plans.reduce((n,p)=>n+p.amount,0)
   return `<div class="shareTotals"><b>${plans.length} active SIP${plans.length===1?'':'s'} · ${s.currency} ${s.mask?'••••':displayMoney(s,sum)} monthly</b><small>Next scheduled date · ${plans.map(p=>p.due).sort()[0]}</small></div>`
 }
+export function navDetails(s,a,native=false){
+  if(!isSip(a))return ''
+  const h=a.navHolding
+  if(!h)return '<small>Set AMFI scheme and units for daily NAV valuation</small>'
+  const fmt=n=>s.mask?'••••':esc(String(n))
+  const value=n=>s.mask?'••••':money(n,'INR')
+  return `<small>${fmt(h.units)} units · NAV ₹${fmt(h.nav)} · ${esc(h.date||'Pending')}</small>`+
+    (native?`<small>${esc(h.name)} · AMFI ${esc(h.schemeCode)}</small><details><summary>Daily NAV valuation history</summary>${(h.history||[]).slice().reverse().map(x=>`<small>${esc(x.date)} · NAV ₹${fmt(x.nav)} · ${fmt(x.units)} units · ₹${value(x.value)}</small>`).join('')}</details>`:'')
+}
 export function sipDetails(s,a,native=false){
-  if(!a?.sips?.length)return a?.kind==='Fund'&&a.fundType==='lumpSum'?'<small>Lump sum</small>':''
+  if(!a?.sips?.length)return a?.kind==='Fund'?(a.fundType==='lumpSum'?'<small>Lump sum</small>':'<small>Confirm investment method</small>'):''
   return a.sips.map(p=>{
     const code=native?a.currency:s.currency
     const amount=s.mask?'••••':money(native?p.amount:convert(s,p.amount,a.currency),code)
@@ -84,24 +93,26 @@ function displayMoney(s,n){
   }
   return money(n,s.currency)
 }
+const groupKind=a=>isSip(a)?'SIP Funds':a.kind==='Fund'?'Lump Sum Funds':a.kind
 function assetRows(s,assets){
   if(!assets.length)return rows(s,assets,true)
   const groups=new Map()
   for(const a of assets){
-    if(!groups.has(a.kind))groups.set(a.kind,[])
-    groups.get(a.kind).push(a)
+    const kind=groupKind(a)
+    if(!groups.has(kind))groups.set(kind,[])
+    groups.get(kind).push(a)
   }
-  const labels={Bank:'Bank accounts',Deposit:'Deposits',Fund:'Funds',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
+  const labels={Bank:'Bank accounts',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
   return [...groups].map(([kind,items])=>{
     if(kind==='Stocks')return shareGroup(s,items)
     const debt=['Loan','Credit card'].includes(kind)
     const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
-    const symbol=({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Fund:'chart'})[kind]||'assets'
+    const symbol=({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
     return `<details class="assetGroup" data-kind="${esc(kind)}"><summary class="row">
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
       <span class="grow"><b>${esc(labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
       <strong>${s.mask?'••••':displayMoney(s,sum)}</strong>${i('right',16)}</summary>
-      ${kind==='Fund'?sipSummary(s,items):''}${rows(s,items,true)}</details>`
+      ${kind==='SIP Funds'?sipSummary(s,items)+'<div class="shareTotals"><button class="secondary" data-act="navRefresh">Refresh NAV</button><small>Daily valuation from AMFI · Latest available NAV</small></div>':''}${rows(s,items,true)}</details>`
   }).join('')
 }
 function shareGroup(s,stocks){
@@ -138,10 +149,10 @@ export function rows(s,items,asset=false){
     const incoming=it.type==='income'
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
-    const sub=asset?it.kind+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
+    const sub=asset?groupKind(it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
-      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it):''}</span>
+      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
       <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
     </button>`
@@ -163,9 +174,9 @@ function allocation(s,assets,fmt){
   const groups=new Map()
   for(const a of assets){
     const v=convert(s,balance(s.data,a),a.currency)*(['Loan','Credit card'].includes(a.kind)?-1:1)
-    if(v>0)groups.set(a.kind,(groups.get(a.kind)||0)+v)
+    if(v>0){const kind=groupKind(a);groups.set(kind,(groups.get(kind)||0)+v)}
   }
-  const colors=['#157864','#ebb06c','#a294df','#6eb0d2','#abc567','#ee8c7e','#5b8099','#90785f','#7da589','#caa9bc']
+  const colors=['#157864','#ebb06c','#a294df','#6eb0d2','#abc567','#ee8c7e','#5b8099','#90785f','#7da589','#caa9bc','#9b8475','#3f8c9a','#8cab7e','#d49c93']
   const total=[...groups.values()].reduce((a,b)=>a+b,0)
   let cursor=0
   const list=[...groups.entries()].sort((a,b)=>b[1]-a[1])
@@ -223,3 +234,4 @@ export function screen(s){
       <div id="results">${rows(s,filtered(s))}</div></section>`}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }
+

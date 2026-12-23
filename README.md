@@ -21,3 +21,10 @@ Use Node 24, npm install, npm test and npm run build. Use Netlify Dev with devel
 - Optional BANK_SENDERS holds a comma-separated list of suggested addresses, shown only to the owner. Use the Gmail sync dialog to choose verified sender addresses and grant read-only Gmail access. New matching alerts are scanned every 15 minutes in production, up to ten messages per batch. Messages that cannot be verified or do not look transactional are skipped. Clear alerts can post automatically. Uncertain amounts, possible duplicates and mismatched account balances require review. No automatic backfill. No email attachments are imported.
 - Transactions update cash flow in the selected currency. Linking to a bank account, cash or credit card also changes the corresponding balance. Enter balances before linked transactions. The dashboard shows current net worth and selected-month income and expenses. Totals use the selected display currency when exchange rates are available. Otherwise only entries in the selected currency are included.
 - The personal document has a 4 MB ledger limit. The app does not include stock price feeds or automated transfers. Tests use synthetic examples and mocked identity, email and storage services.
+
+
+
+### SIP and lump-sum funds
+
+Asset Management groups recorded SIP plans under **SIP Funds** and other mutual funds under **Lump Sum Funds**. Holdings without an investment method are flagged for confirmation. INR SIPs can be linked to their exact AMFI scheme by code or name/ISIN search; manually enter the total allotted units. The server fetches the official AMFI latest NAV report, calculates the value from those units, and records the NAV date and up to 730 observed valuations. The daily function checks at 22:30 Dubai time and again at 08:30 for delayed data. Refresh NAV is also available in the SIP group. No past valuations are reconstructed, and failed/older NAV downloads never overwrite the last verified NAV. SIP confirmations accept the new total units after allotment; existing unlinked SIP reminders remain supported.
+

@@ -136,6 +136,7 @@ export function monthlyDate(date,day,offset=1){
   return new Date(Date.UTC(y,month,Math.min(day,new Date(Date.UTC(y,month+1,0)).getUTCDate()))).toISOString().slice(0,10)
 }
 const dubaiToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
+export const isSip=a=>a.kind==='Fund'&&(a.fundType==='sip'||a.sips?.length>0)
 export function sipDue(plan,date=dubaiToday()){
   return plan.status==='Active'&&validDate(plan.due)&&plan.due<=date&&(!plan.end||plan.due<=plan.end)
 }
@@ -154,7 +155,7 @@ function sipSettings(input,prior){
   return {...(prior||{status:'Active',start:input.due,history:[]}),amount:input.amount,due:input.due,day}
 }
 function assetRecord(data, input) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
@@ -181,8 +182,18 @@ function assetRecord(data, input) {
   }
   if(!old&&kind==='Fund')check(fundType,'Choose SIP or Lump sum for the mutual fund.')
   if(fundType==='sip')check(sips?.length>0,'Enter the SIP instalment amount and next instalment date.')
+  let navHolding=old?.navHolding
+  if(input.navHolding!==undefined){
+    fields(input.navHolding,['schemeCode','units'])
+    check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'NAV tracking is available for INR SIP funds.')
+    const {schemeCode,units}=input.navHolding
+    check(typeof schemeCode==='string'&&/^\d{5,8}$/.test(schemeCode),'Enter a valid AMFI scheme code.')
+    check(Number.isFinite(units)&&units>=0&&units<1e9&&Math.round(units*1e6)/1e6===units,'Enter units with up to six decimal places.')
+    navHolding={...(old?.navHolding?.schemeCode===schemeCode?old.navHolding:{}),schemeCode,units}
+  }
+  if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'Keep the tracked SIP fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
-  return { ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -219,26 +230,33 @@ export function installment(a){
 }
 export function apply(data, action) {
   if(action?.op==='sipSetup'||action?.op==='sip'){
-    fields(action,action.op==='sipSetup'?['op','id','plan','settings']:['op','id','plan','due','value'])
+    fields(action,action.op==='sipSetup'?['op','id','plan','settings']:['op','id','plan','due','value','units'])
     const fund=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Fund')
     check(Number.isInteger(action.plan)&&action.plan>=0,'Select a SIP plan.')
     const plan=fund?.sips?.[action.plan]
     check(plan?.status==='Active','This SIP plan is no longer active.')
-    let updated,value=fund.value
+    let updated,value=fund.value,navHolding=fund.navHolding
     if(action.op==='sipSetup'){
       updated=sipSettings(action.settings,plan)
     }else{
       const today=dubaiToday()
       check(sipDue(plan,today)&&plan.due===action.due,'This SIP instalment is not due or was already confirmed.')
-      check(cents(action.value)>=0,'Enter a nonnegative current fund value.')
+      if(navHolding){
+        check(Number.isFinite(action.units)&&action.units>=navHolding.units&&action.units<1e9&&Math.round(action.units*1e6)/1e6===action.units,'Enter the total allotted units after payment (up to six decimal places).')
+        navHolding={...navHolding,units:action.units}
+        value=Math.round(action.units*navHolding.nav*100)/100
+        check(cents(value)>=0,'The updated holding value is outside the supported range.')
+      }else{
+        check(cents(action.value)>=0,'Enter a nonnegative current fund value.')
+        value=action.value
+      }
       check(cents(plan.amount)>0,'Check the SIP amount.')
       const next=monthlyDate(plan.due,plan.day)
       const complete=plan.end&&next>plan.end
-      value=action.value
       updated={...plan,due:complete?null:next,status:complete?'Completed':'Active',
-        history:[...(plan.history||[]),{due:plan.due,confirmed:today,amount:plan.amount,before:fund.value,after:value}]}
+        history:[...(plan.history||[]),{due:plan.due,confirmed:today,amount:plan.amount,before:fund.value,after:value,...(navHolding?{units:navHolding.units}:{})}]}
     }
-    return {...data,assets:data.assets.map(a=>a===fund?{...a,value,fundType:'sip',sips:a.sips.map((p,i)=>i===action.plan?updated:p)}:a)}
+    return {...data,assets:data.assets.map(a=>a===fund?{...a,value,...(navHolding?{navHolding}:{}),fundType:'sip',sips:a.sips.map((p,i)=>i===action.plan?updated:p)}:a)}
   }
   if(action?.op==='emi'){
     fields(action,['op','id','due','value'])
@@ -266,6 +284,7 @@ export function apply(data, action) {
       if(row.create===true){
         check(!prior,'This asset already exists.')
         const {create,...fields}=row
+        check(fields.navHolding===undefined,'Add NAV tracking through Asset Management after importing.')
         const item=assetRecord(current,fields)
         check(!current.assets.some(a=>a.kind===item.kind && a.currency===item.currency &&
           (item.last4 ? item.last4===a.last4 && a.name.toLowerCase()===item.name.toLowerCase() : a.name.toLowerCase()===item.name.toLowerCase())),
@@ -273,6 +292,7 @@ export function apply(data, action) {
         return {...current,assets:[item,...current.assets]}
       }
       check(prior&&prior.currency===row.currency&&prior.kind===row.kind,'Check the account type and currency.')
+      check(!prior.navHolding,'This SIP is NAV-tracked. Edit its units in Asset Management instead.')
       const basis=add(cents(prior.value),desired-cents(balance(current,prior)))/100
       cents(basis)
       check(basis>=0||accounts.includes(prior.kind),'Enter a nonnegative current value.')
@@ -301,3 +321,4 @@ export function apply(data, action) {
   const unlink = t => t.assetId === id ? { ...t, assetId: null } : t
   return { ...data, assets: remove(data.assets, id), transactions: data.transactions.map(unlink), reviews: data.reviews.map(unlink) }
 }
+

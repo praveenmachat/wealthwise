@@ -216,3 +216,6 @@ body.busy button{cursor:wait}
 .row .positionValue strong{max-width:none}
 .positionValue .originalValue{font-size:12px;font-weight:500;color:var(--muted)}
 .fundFields{display:grid;gap:12px}
+
+
+#navFields{display:grid;gap:12px} #navFields select{width:100%;min-width:0} #navPreview{overflow-wrap:anywhere}

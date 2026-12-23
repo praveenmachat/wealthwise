@@ -1,6 +1,6 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue} from './ledger.mjs'
-import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip} from './views.mjs'
+import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip} from './ledger.mjs'
+import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -126,9 +126,9 @@ function sipForm(a,j){
     <b>${esc(a.name)} · ${esc(p.due)}</b>
     <p>Was the SIP instalment of ${esc(a.currency)} ${money(p.amount,a.currency)} paid?</p>
     <p>${possible.length?'Possible matching expenses: '+possible.map(t=>esc(t.title)+' ('+esc(t.date)+')').join(', '):'No matching expense found within 7 days. Verify payment with your bank.'}</p>
-    ${input('value','Current fund value after payment ('+a.currency+')',Number((a.value+p.amount).toFixed(2)),amount+' min="0"')}
-    <small>This estimate adds the instalment to your last recorded value. Check the latest fund balance; if it already includes this payment, enter that value instead. Confirmation updates the fund and schedule only. Record the bank debit separately if missing.</small>
-    ${btn('I confirm this SIP was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'sip',id:a.id,plan:j,due:p.due,value:Number(f.value)}))
+    ${a.navHolding?input('units','Total allotted units after this payment',a.navHolding.units,'type="number" step="0.000001" min="0" required inputmode="decimal"')+ '<small>Enter the total units shown in your fund statement, including the new instalment. If the new units have not been allotted yet, retain the existing total and edit the units once they appear. If they were already included, do not add them a second time. NAV is fetched automatically.</small>':input('value','Current fund value after payment ('+a.currency+')',Number((a.value+p.amount).toFixed(2)),amount+' min="0"')+'<small>Verify this balance against your statement. Link the AMFI scheme and units to enable automated NAV valuation.</small>'}
+    <small>Confirmation updates the fund and schedule only. Record the bank debit separately if missing.</small>
+    ${btn('I confirm this SIP was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'sip',id:a.id,plan:j,due:p.due,...(a.navHolding?{units:Number(f.units)}:{value:Number(f.value)})}))
 }
 function sipSetupForm(a,j){
   const p=a?.sips?.[j]
@@ -168,22 +168,51 @@ function fundPayload(f,suffix=''){
 }
 let lastDay=today()
 setInterval(()=>{if(s.data&&!sheet.open&&!busy&&today()!==lastDay){lastDay=today();draw()}},30000)
+function navInputs(a){
+  const h=a?.navHolding
+  return `<div id="navFields" hidden>
+    <small>Daily NAV valuation (Indian mutual funds). Search and select the exact scheme, then enter total allotted units from your statement.</small>
+    ${input('navQuery','Search AMFI scheme',h?.name||a?.name||'','maxlength="120" placeholder="Fund name or scheme code"')}
+    ${btn('Find AMFI scheme','navSearch','secondary')}
+    <label id="navResultsBox" hidden>Matching schemes<select id="navResults"></select></label>
+    <small id="navPreview" role="status">${h?esc(h.name)+' · NAV ₹'+esc(h.nav)+' · '+esc(h.date):''}</small>
+    ${input('schemeCode','AMFI scheme code',h?.schemeCode||'','inputmode="numeric" pattern="[0-9]{5,8}" maxlength="8"')}
+    ${input('units','Total units (quantity)',h?.units??'','type="number" step="0.000001" min="0" max="999999999.999999" inputmode="decimal"')}
+    <small>Value = units × latest published NAV. The price and NAV date come from AMFI, not manual entry.</small>
+  </div>`
+}
+async function navSearch(){
+  const form=$('#assetForm')
+  const q=form.elements.navQuery.value.trim()||form.elements.name.value.trim()
+  if(q.length<2)throw Error('Enter a fund name or scheme code.')
+  const data=await api('nav?q='+encodeURIComponent(q))
+  const results=$('#navResults'), preview=$('#navPreview')
+  results.innerHTML=options([['','Select the exact plan'],...data.schemes.map(x=>[x.code,x.name+' · '+x.code+' · '+x.isin+' · ₹'+x.nav+' · '+x.date])],'')
+  $('#navResultsBox').hidden=!data.schemes.length
+  preview.textContent=data.schemes.length?'Select the exact plan from the results.':'No matching schemes. Try a shorter name or the AMFI scheme code.'
+  results.onchange=()=>{
+    const quote=data.schemes.find(x=>x.code===results.value)
+    if(quote){form.elements.schemeCode.value=quote.code;preview.textContent=quote.name+' · '+quote.isin+' · NAV ₹'+quote.nav+' · '+quote.date}
+  }
+}
 function assetForm(a){
   modal(a?'Edit asset':'Add asset',`<form id="assetForm">
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
-    <div class="pair">${select('kind','Type',kinds,a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
+    <div class="pair">${select('kind','Type',kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k]),isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${a?.sips?.length?'':fundInputs('',a?.fundType||'')}
+    ${navInputs(a)}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
     ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
     ${input('remarks','Remarks',a?.remarks||'','maxlength="250" placeholder="Optional"')}
-    ${sipDetails(s,a,true)}
+    ${sipDetails(s,a,true)}${navDetails(s,a||{},true)}
     ${(a?.sips||[]).map((p,j)=>p.status==='Active'?`<button type="button" class="secondary" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${p.due?'Edit':'Set'} SIP reminder · ${esc(a.currency)} ${money(p.amount,a.currency)}</button>`:'').join('')}
     ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
-    const {fundType,sipAmount,sipDue,...base}=f
-    const item={...base,...fundPayload(f),id:a?.id||id(),value:Number(f.value),last4:f.last4||''}
+    const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,...base}=f
+    const isSIP=f.kind==='SIP'
+    const item={...base,kind:isSIP?'Fund':f.kind,...fundPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
     await save({op:'asset',item})
   })
   assetHint()
@@ -192,14 +221,25 @@ function assetHint(){
   const form=$('#assetForm')
   if(!form)return
   const el=form.elements,kind=el.kind.value
-  fundHint(form,'',kind==='Fund')
+  const isSIP=kind==='SIP'
+  if(el.fundType){
+    el.fundType.value=isSIP?'sip':'lumpSum'
+    fundHint(form,'',isSIP||kind==='Fund')
+    el.fundType.parentElement.hidden=true
+  }
+  const tracked=isSIP&&el.currency.value==='INR'
+  $('#navFields').hidden=!tracked
+  for(const key of ['navQuery','schemeCode','units'])el[key].disabled=!tracked
+  el.schemeCode.required=el.units.required=tracked
+  el.value.disabled=tracked
+  el.value.parentElement.hidden=tracked
   const link=['Bank','Credit card','Cash'].includes(kind)
   $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Amount owed':'Current value'
   el.debitLast4.parentElement.hidden=el.debitLast4.disabled=kind!=='Bank'
   el.last4.disabled=false
   el.last4.parentElement.hidden=el.last4.disabled
   el.value.min=link&&Number(el.value.defaultValue)<0?el.value.defaultValue:'0'
-  $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':'Enter a positive amount. You can edit the value as it changes.'
+  $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':tracked?'The fund value is calculated automatically using the selected scheme NAV.':'Enter a positive amount. You can edit the value as it changes.'
 }
 const groups={income:['Salary','Interest','Business','Dividend','Refund','Rental income','Other income'],
   expense:['Groceries','Dining','Transport','Bills','Housing','Shopping','Health','Travel','Education','Insurance','Other expense']}
@@ -367,6 +407,11 @@ async function click(b){
     case 'refresh':sheet.close();await reload();notify('Up to date.');break
     case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
+    case 'navSearch':await navSearch();break
+    case 'navRefresh':{
+      const row=await api('nav',{})
+      Object.assign(s,row);draw();notify('Latest available AMFI NAV checked.');break
+    }
     case 'sip':sipForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
     case 'sipSetup':sipSetupForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
     case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
@@ -416,7 +461,10 @@ document.addEventListener('change',e=>{
   if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
   if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
   if(el.id==='filter'){s.filter=el.value;draw()}
-  if(el.form?.id==='assetForm'&&['kind','fundType'].includes(el.name))assetHint()
+  if(el.form?.id==='assetForm'&&['kind','fundType','currency'].includes(el.name)){
+    if(el.name==='kind'&&el.value==='SIP'&&!el.form.elements.schemeCode.value)el.form.elements.currency.value='INR'
+    assetHint()
+  }
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
     if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')
@@ -461,3 +509,4 @@ try{
 }catch(e){
   signedOut(query.get('login')==='error'?'Sign-in failed. Select the owner Google account and try again.':e.status===401?'':e.message)
 }
+
