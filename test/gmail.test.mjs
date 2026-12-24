@@ -91,13 +91,13 @@ test('Gmail checks salary credits and opening balances before auto-posting', () 
 
 test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens server-side', async t => {
   mockStore()
-  const { ownerId, userId } = await import('../server/login.mjs')
+  const { ownerId, publicUserId } = await import('../server/login.mjs')
   const { getConnection, load, patchConnection } = await import('../server/storage.mjs')
   const { begin, finish, status, sync, disconnect } = await import('../server/gmail.mjs')
   const { createHash } = await import('node:crypto')
   const config = {
     APP_URL: 'https://app.example', OWNER_EMAIL: conn.email,
-    BETA_ALLOWED_EMAILS: 'beta@example.org,other-beta@example.org', BANK_SENDERS: 'alerts@owner.example',
+    BETA_ALLOWED_EMAILS: '', BANK_SENDERS: 'alerts@owner.example',
     GOOGLE_CLIENT_ID: 'mock', GOOGLE_CLIENT_SECRET: 'mock',
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64')
   }
@@ -109,15 +109,17 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
       else process.env[k] = v
     }
   })
-  let revoked, query, challenge, downloads = 0, profile = conn.email
+  let revoked, query, challenge, downloads = 0, profile = conn.email, subject = 'beta-subject'
   const id = ownerId(), initial = await load(id)
-  const betaId = userId('beta@example.org'), otherBetaId = userId('other-beta@example.org')
-  const ownDefaults = await status(id)
+  const betaId = publicUserId('beta-subject'), otherBetaId = publicUserId('other-beta-subject')
+  const own = { id, email: conn.email }, betaUser = { id: betaId, email: 'beta@example.org' },
+    otherBetaUser = { id: otherBetaId, email: 'other-beta@example.org' }
+  const ownDefaults = await status(own)
   assert.deepEqual(ownDefaults.senders, ['alerts@owner.example'])
   assert.equal(ownDefaults.automaticScans, true)
-  assert.deepEqual((await status(betaId)).senders, [])
-  assert.equal((await status(betaId)).automaticScans, false)
-  await assert.rejects(begin(userId('not-invited@example.org'), conn), /invited account/)
+  assert.deepEqual((await status(betaUser)).senders, [])
+  assert.equal((await status(betaUser)).automaticScans, false)
+  await assert.rejects(begin(null, conn), /sign in/)
   t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
     const res = Response.json.bind(Response)
     const { pathname, searchParams } = new URL(url)
@@ -132,6 +134,7 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
       revoked = options.body.get('token')
       return res({})
     }
+    if (pathname === '/v1/userinfo') return res({ email: profile, email_verified: true, sub: subject })
     if (pathname.endsWith('/profile')) return res({ emailAddress: profile })
     if (pathname.endsWith('/messages')) {
       query = searchParams.get('q')
@@ -148,26 +151,26 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
     }
     assert.fail('Unexpected request')
   })
-  const other = await begin(id, conn)
+  const other = await begin(own, conn)
   profile = 'someoneelse@example.org'
-  await assert.rejects(finish('code', other.state, other.state, id), /account used to sign in/)
-  assert.equal((await status(id)).connected, false)
+  await assert.rejects(finish('code', other.state, other.state, own), /account used to sign in/)
+  assert.equal((await status(own)).connected, false)
   profile = conn.email
-  const { state, url } = await begin(id, conn)
+  const { state, url } = await begin(own, conn)
   const params = new URL(url).searchParams
   assert.equal(params.get('redirect_uri'), config.APP_URL + '/api/gmail/callback')
   assert.equal(params.get('access_type'), 'offline')
-  await assert.rejects(finish('code', state, 'wrong-cookie', id), /expired/)
-  await finish('code', state, state, id)
+  await assert.rejects(finish('code', state, 'wrong-cookie', own), /expired/)
+  await finish('code', state, state, own)
   assert.equal(challenge, params.get('code_challenge'))
-  await assert.rejects(finish('code', state, state, id), /expired/)
+  await assert.rejects(finish('code', state, state, own), /expired/)
   const connection = await getConnection(id)
   assert.notEqual(connection.encrypted_token, 'mock-refresh-token')
-  assert.doesNotMatch(JSON.stringify(await status(id)), /token/)
+  assert.doesNotMatch(JSON.stringify(await status(own)), /token/)
   await patchConnection(id, { scan_from: conn.scan_from }, 'free')
-  await sync(id)
+  await sync(own)
   assert.match(query, /^\{from:alerts@bank\.example\} after:\d+ before:\d+$/)
-  await sync(id)
+  await sync(own)
   assert.equal(downloads, 1)
   const row = await load(id)
   assert.equal(row.data.transactions.length, 1)
@@ -176,18 +179,26 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   // A different signed-in account cannot redeem the beta account's OAuth
   // state. The correct account can still complete the pending authorization.
   const betaSettings = { ...conn, senders: ['alerts@beta-bank.example'] }
-  const beta = await begin(betaId, betaSettings)
-  await assert.rejects(finish('code', beta.state, beta.state, id), /expired/)
-  await assert.rejects(finish('code', beta.state, beta.state, otherBetaId), /expired/)
+  const beta = await begin(betaUser, betaSettings)
+  await assert.rejects(finish('code', beta.state, beta.state, own), /expired/)
+  await assert.rejects(finish('code', beta.state, beta.state, otherBetaUser), /expired/)
   profile = 'beta@example.org'
-  await finish('code', beta.state, beta.state, betaId)
-  assert.deepEqual((await status(betaId)).senders, betaSettings.senders)
-  assert.equal((await status(betaId)).email, profile)
-  assert.equal((await status(id)).email, conn.email)
-  assert.deepEqual((await status(id)).senders, conn.senders)
-  assert.equal((await status(otherBetaId)).connected, false)
-  assert.deepEqual((await status(otherBetaId)).senders, [])
-  assert.doesNotMatch(JSON.stringify(await status(betaId)), /token/)
+  // A mailbox with the right email but a different stable Google subject
+  // must never attach to this workspace, even after email reassignment.
+  subject = 'someone-else'
+  assert.equal(new URL(beta.url).searchParams.get('scope'), 'openid email https://www.googleapis.com/auth/gmail.readonly')
+  await assert.rejects(finish('code', beta.state, beta.state, betaUser), /account used to sign in/)
+  assert.equal((await status(betaUser)).connected, false)
+  const retry = await begin(betaUser, betaSettings)
+  subject = 'beta-subject'
+  await finish('code', retry.state, retry.state, betaUser)
+  assert.deepEqual((await status(betaUser)).senders, betaSettings.senders)
+  assert.equal((await status(betaUser)).email, profile)
+  assert.equal((await status(own)).email, conn.email)
+  assert.deepEqual((await status(own)).senders, conn.senders)
+  assert.equal((await status(otherBetaUser)).connected, false)
+  assert.deepEqual((await status(otherBetaUser)).senders, [])
+  assert.doesNotMatch(JSON.stringify(await status(betaUser)), /token/)
   assert.notEqual((await getConnection(betaId)).encrypted_token, connection.encrypted_token)
 
   // Both mailboxes may return a message with the same provider ID. The scan
@@ -196,7 +207,7 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   const beforeOwner = await load(id)
   await patchConnection(betaId, { scan_from: conn.scan_from }, 'free')
   const beforeBeta = await load(betaId)
-  await sync(betaId)
+  await sync(betaUser)
   assert.match(query, /^\{from:alerts@beta-bank\.example\} after:\d+ before:\d+$/)
   assert.equal(downloads, 2)
   assert.deepEqual(await load(id), beforeOwner)
@@ -204,9 +215,9 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   assert.equal(afterBeta.revision, beforeBeta.revision + 1)
   assert.equal(afterBeta.data.transactions.length, 1)
   assert.equal((await load(otherBetaId)).revision, 1)
-  assert.equal((await disconnect(betaId)).connected, false)
-  assert.equal((await status(id)).connected, true)
-  assert.equal((await disconnect(id)).connected, false)
+  assert.equal((await disconnect(betaUser)).connected, false)
+  assert.equal((await status(own)).connected, true)
+  assert.equal((await disconnect(own)).connected, false)
   assert.equal(revoked, 'mock-refresh-token')
 })
 
@@ -223,12 +234,12 @@ test('The browser endpoint refuses unauthenticated Gmail actions', async t => {
   assert.equal(response.headers.get('Cache-Control'), 'no-store')
 })
 
-test('Gmail browser callback binds the OAuth state to the active invited login', async t => {
+test('Gmail browser callback binds the OAuth state to the active public login', async t => {
   mockStore()
   const origin = 'https://app.example'
   const owner = 'owner@example.org', friend = 'friend@example.org'
   const settings = {
-    APP_URL: origin, OWNER_EMAIL: owner, BETA_ALLOWED_EMAILS: friend,
+    APP_URL: origin, OWNER_EMAIL: owner, BETA_ALLOWED_EMAILS: '',
     GOOGLE_CLIENT_ID: 'mock-client', GOOGLE_CLIENT_SECRET: 'mock-secret',
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64')
   }
@@ -241,7 +252,8 @@ test('Gmail browser callback binds the OAuth state to the active invited login',
   const { default: login } = await import('../netlify/functions/login.mjs')
   const { default: callback } = await import('../netlify/functions/gmail-callback.mjs')
   const { default: gmail } = await import('../netlify/functions/gmail.mjs')
-  const { userId } = await import('../server/login.mjs')
+  const { ownerId, publicUserId } = await import('../server/login.mjs')
+  const friendId = publicUserId('friend-subject')
   const { getConnection } = await import('../server/storage.mjs')
   let profile = owner
   t.mock.method(globalThis, 'fetch', async url => {
@@ -250,7 +262,7 @@ test('Gmail browser callback binds the OAuth state to the active invited login',
       access_token: 'mock-access', refresh_token: 'mock-refresh',
       scope: 'https://www.googleapis.com/auth/gmail.readonly'
     })
-    if (pathname === '/v1/userinfo') return Response.json({ email: profile, email_verified: true })
+    if (pathname === '/v1/userinfo') return Response.json({ email: profile, email_verified: true, sub: profile === friend ? 'friend-subject' : 'owner-subject' })
     if (pathname.endsWith('/profile')) return Response.json({ emailAddress: profile })
     assert.fail('Unexpected provider URL')
   })
@@ -262,7 +274,7 @@ test('Gmail browser callback binds the OAuth state to the active invited login',
       headers: { Cookie: start.headers.get('set-cookie').split(';')[0] }
     }))
     assert.equal(done.headers.get('location'), origin + '/')
-    const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww4session='))
+    const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww5session=') && !c.includes('Max-Age=0'))
     assert.ok(session)
     return session.split(';')[0]
   }
@@ -277,22 +289,25 @@ test('Gmail browser callback binds the OAuth state to the active invited login',
   }
   const connect = { action: 'connect', auto: true, senders: ['alerts@bank.example'] }
   // A stale tab must not connect the owner's preferences to a guest's session.
-  for (const response of [await request(b, owner, connect), await request(b, '', connect)]) {
+  for (const response of [await request(b, ownerId(), connect), await request(b, '', connect)]) {
     assert.ok(response.status >= 400 && response.status < 500)
   }
-  const start = await request(b, friend, connect)
+  // A request body cannot select another account's ID or email.
+  const start = await request(b, friendId, { ...connect, userId: ownerId(), email: owner })
   assert.equal(start.status, 200)
-  const state = new URL((await start.json()).url).searchParams.get('state')
+  const authUrl = new URL((await start.json()).url)
+  assert.equal(authUrl.searchParams.get('login_hint'), friend)
+  const state = authUrl.searchParams.get('state')
   const pending = start.headers.get('set-cookie').split(';')[0]
   const redirect = origin + '/api/gmail/callback?code=demo&state=' + state
   const wrong = await callback(new Request(redirect, { headers: { Cookie: a + '; ' + pending } }))
   assert.equal(new URL(wrong.headers.get('location')).searchParams.get('gmail'), 'error')
-  assert.equal(await getConnection(userId(owner)), null)
-  assert.equal(await getConnection(userId(friend)), null)
+  assert.equal(await getConnection(ownerId()), null)
+  assert.equal(await getConnection(friendId), null)
   const correct = await callback(new Request(redirect, { headers: { Cookie: b + '; ' + pending } }))
   assert.equal(new URL(correct.headers.get('location')).searchParams.get('gmail'), 'connected')
-  assert.equal((await getConnection(userId(friend))).email, friend)
-  assert.equal(await getConnection(userId(owner)), null)
+  assert.equal((await getConnection(friendId)).email, friend)
+  assert.equal(await getConnection(ownerId()), null)
   const replay = await callback(new Request(redirect, { headers: { Cookie: b + '; ' + pending } }))
   assert.equal(new URL(replay.headers.get('location')).searchParams.get('gmail'), 'error')
 })

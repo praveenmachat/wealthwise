@@ -1,5 +1,5 @@
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
-import { ownerEmail } from './login.mjs';
+import { ownerId, ownerEmail } from './login.mjs';
 export { owner as identify } from './login.mjs';
 export { load, commit, limit } from './storage.mjs';
 export const env=k=>globalThis.Netlify?.env?.get(k)||process.env[k];
@@ -22,9 +22,13 @@ export async function body(req){
 }
 export function originCheck(req){const o=req.headers.get('origin');if(o!==required('APP_URL'))throw error('Request origin does not match this app.',403);}
 // Prevent a stale tab from applying an old account's pending form to a new session.
-export function accountCheck(req,email){
+export function accountCheck(req,{id,email}){
  const selected=req.headers.get('x-wealthwise-account');
- if((selected!==null&&selected!==email)||(!selected&&req.method!=='GET'&&email!==ownerEmail()))
+ // This header is a consistency check, never a credential. The ID comes only
+ // from a verified signed session. Old owner clients may still send email.
+ const legacyOwner=id===ownerId()&&email===ownerEmail();
+ const matches=selected===id||(legacyOwner&&selected===email);
+ if((selected!==null&&!matches)||(!selected&&req.method!=='GET'&&!legacyOwner))
   throw error('Your sign-in changed. Refresh before trying again.',409);
 }
 function key(){const k=Buffer.from(required('TOKEN_ENCRYPTION_KEY'),'base64');if(k.length!==32)throw error('The Gmail connection service is not configured.',503);return k;}

@@ -4,21 +4,22 @@ import { begin, configure, disconnect, status, sync } from '../../server/gmail.m
 export default safe(async req => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405)
   originCheck(req)
-  const { id, email } = await identify(req)
-  accountCheck(req, email)
+  const identity = await identify(req)
+  const { id } = identity
+  accountCheck(req, identity)
   const input = await body(req)
-  if (input.action === 'status') return json(await status(id))
+  if (input.action === 'status') return json(await status(identity))
   await limit(id, 'gmail', 30)
   switch (input.action) {
     case 'connect': {
-      const { url, state } = await begin(id, input)
+      const { url, state } = await begin(identity, input)
       return json({ url }, 200, {
         'Set-Cookie': '__Host-ww3gmail=' + state + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600'
       })
     }
-    case 'settings': return json(await configure(id, input))
-    case 'disconnect': return json(await disconnect(id))
-    case 'sync': return json(await status(id, await sync(id)))
+    case 'settings': return json(await configure(identity, input))
+    case 'disconnect': return json(await disconnect(identity))
+    case 'sync': return json(await status(identity, await sync(identity)))
     default: throw error('Unknown Gmail action.')
   }
 })

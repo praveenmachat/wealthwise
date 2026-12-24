@@ -3,14 +3,16 @@ import { getStore } from '@netlify/blobs'
 import { getContext } from '@netlify/functions'
 import { emptyState } from '../web/ledger.mjs'
 import { supabaseStore } from './supabase-store.mjs'
-import { ownerId, allowedUsers } from './login.mjs'
+import { ownerId } from './login.mjs'
 
 // Preserve the original owner's legacy workspace, including reporting views.
-// Every invited account gets an independent, initially empty document.
+// Every verified Google account gets an independent, initially empty document.
 // The verified session, never a browser-supplied key, selects the workspace.
 function workspaceKey(id) {
   if (!id) throw error('Please sign in.', 401)
-  if (!allowedUsers().some(user => user.id === id)) throw error('Access denied.', 403)
+  // Only trusted identity code (or the owner-only scheduled tasks) calls storage.
+  // Reject noncanonical identifiers so an input cannot alter the RPC key.
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) throw error('Access denied.', 403)
   return id === ownerId() ? 'workspace' : 'workspaces/' + id
 }
 const hash = text => createHash('sha256').update(text).digest('hex').slice(0, 32)

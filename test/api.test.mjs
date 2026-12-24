@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mockStore } from './storage-mock.mjs'
-import { ownerId } from '../server/login.mjs'
+import { ownerId, publicUserId } from '../server/login.mjs'
 import { emptyState } from '../web/ledger.mjs'
 
 // Use the deployed handlers, substituting only Google's HTTP responses and the
@@ -33,14 +33,14 @@ async function setup(t) {
   const fetch = t.mock.method(globalThis, 'fetch', async url => {
     if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'mock-access' })
     assert.equal(url, 'https://openidconnect.googleapis.com/v1/userinfo')
-    return Response.json({ email, email_verified: true })
+    return Response.json({ email, sub: 'owner-sub', email_verified: true })
   })
   const start = await login(new Request(origin + '/api/login'))
   const state = new URL(start.headers.get('location')).searchParams.get('state')
   const done = await callback(new Request(origin + '/api/gmail/callback?code=demo&state=' + state, {
     headers: { Cookie: start.headers.get('set-cookie').split(';')[0] }
   }))
-  const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww4session='))
+  const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww5session='))
   assert.ok(session)
   t.after(() => assert.equal(fetch.mock.callCount(), 2))
   return session.split(';')[0]
@@ -58,9 +58,10 @@ async function result(response, status = 200) {
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
   const body = await response.json()
   if (status === 200) {
-    assert.deepEqual(Object.keys(body).sort(), ['data', 'email', 'revision'])
+    assert.deepEqual(Object.keys(body).sort(), ['accountId', 'data', 'email', 'revision'])
     assert.deepEqual(Object.keys(body.data).sort(), ['assets', 'reviews', 'transactions'])
     assert.equal(body.email, email)
+    assert.equal(body.accountId,ownerId())
   } else {
     assert.deepEqual(Object.keys(body), ['error'])
     assert.ok(body.error)
@@ -96,7 +97,7 @@ test('ledger rejects malformed, oversized and non-JSON writes without persisting
 test('ledger CRUD persists across requests and a stale client cannot replace a newer value', async t => {
   const cookie = await setup(t)
   let state = await result(await read(cookie))
-  assert.deepEqual(state, { email, revision: 1, data: { assets: [], reviews: [], transactions: [] } })
+  assert.deepEqual(state, { email, accountId:ownerId(), revision: 1, data: { assets: [], reviews: [], transactions: [] } })
   const save = async action => {
     const next = await result(await write(cookie, state.revision, action))
     assert.equal(next.revision, state.revision + 1)
@@ -127,7 +128,8 @@ test('Gmail connection and deduplication data survive edits without reaching led
   const before = await result(await read(cookie))
   const after = await result(await write(cookie, before.revision, create))
   for (const response of [before, after]) {
-    assert.ok(!JSON.stringify(response).includes(id))
+    assert.equal(response.accountId,id)
+    assert.ok(!JSON.stringify(response.data).includes(id))
     assert.doesNotMatch(JSON.stringify(response), /private-|processed|connection|mock-access|test-secret/)
   }
   assert.deepEqual((await storage.load(id)).data.processed, ['private-message-key'])
@@ -179,31 +181,32 @@ test('transaction categories persist for the owner only and survive transactions
   assert.deepEqual((await refreshed.json()).data, spent.data)
 })
 
-test('invited accounts get independent blank ledgers and stale account mutations are denied', async t => {
+test('self-registration gives distinct Google subjects independent blank ledgers and rejects stale account mutations', async t => {
   store.clear()
   const oldNetlify=globalThis.Netlify
   const betaA='friend-a@example.com', betaB='friend-b@example.com'
-  let accepted=[betaA,betaB].join(',')
-  globalThis.Netlify={env:{get:k=>k==='BETA_ALLOWED_EMAILS'?accepted:config[k]}}
+  let signup='true'
+  globalThis.Netlify={env:{get:k=>k==='BETA_SELF_REGISTRATION'?signup:config[k]}}
   t.after(()=>{if(oldNetlify===undefined) delete globalThis.Netlify;else globalThis.Netlify=oldNetlify})
-  let activeEmail=email
+  let activeEmail=email, activeSub='owner-sub'
   t.mock.method(globalThis,'fetch',async url=>{
     if(url==='https://oauth2.googleapis.com/token')return Response.json({access_token:'mock-access'})
     assert.equal(url,'https://openidconnect.googleapis.com/v1/userinfo')
-    return Response.json({email:activeEmail,email_verified:true})
+    return Response.json({email:activeEmail,sub:activeSub,email_verified:true})
   })
-  async function signIn(address){
-    activeEmail=address
+  async function signIn(address,subject){
+    activeEmail=address;activeSub=subject
     const start=await login(new Request(origin+'/api/login'))
     const state=new URL(start.headers.get('location')).searchParams.get('state')
     const done=await callback(new Request(origin+'/api/gmail/callback?code=demo&state='+state,{
       headers:{Cookie:start.headers.get('set-cookie').split(';')[0]}
     }))
-    return done.headers.getSetCookie().find(c=>c.startsWith('__Host-ww4session='))?.split(';')[0]
+    return done.headers.getSetCookie().find(c=>c.startsWith('__Host-ww5session='))?.split(';')[0]
   }
-  const main=await signIn(email), a=await signIn(betaA), b=await signIn(betaB)
+  const aId=publicUserId('account-a'), bId=publicUserId('account-b')
+  const main=await signIn(email,'owner-sub'), a=await signIn(betaA,'account-a'), b=await signIn(betaB,'account-b')
   for(const c of [main,a,b])assert.ok(c)
-  assert.equal(await signIn('not-invited@example.com'),undefined)
+  assert.ok(await signIn('new-friend@example.com','account-c'))
   const entry=(id,name)=>({op:'asset',item:{...asset,id,name}})
   const update=(cookie,account,action,revision=1)=>ledger(new Request(origin+'/api/ledger',{
     method:'POST',headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json',
@@ -212,19 +215,27 @@ test('invited accounts get independent blank ledgers and stale account mutations
   assert.equal(first.data.assets.length,0)
   assert.equal((await update(main,email,entry(randomUUID(),'Owner only'))).status,200)
   const blank=(await (await read(a)).json())
-  assert.deepEqual(blank,{email:betaA,revision:1,data:{assets:[],transactions:[],reviews:[]}})
+  assert.deepEqual(blank,{email:betaA,accountId:aId,revision:1,data:{assets:[],transactions:[],reviews:[]}})
   assert.equal((await update(a,email,entry(randomUUID(),'Stale owner form'))).status,409)
   assert.equal((await update(a,null,entry(randomUUID(),'Stale legacy form'))).status,409)
-  assert.equal((await update(a,betaA,entry(randomUUID(),'Guest A'))).status,200)
-  assert.equal((await update(b,betaB,entry(randomUUID(),'Guest B'))).status,200)
+  assert.equal((await update(a,aId,entry(randomUUID(),'Guest A'))).status,200)
+  assert.equal((await update(b,bId,entry(randomUUID(),'Guest B'))).status,200)
   for(const [cookie,name,account] of [[main,'Owner only',email],[a,'Guest A',betaA],[b,'Guest B',betaB]]){
     const response=await read(cookie), value=await response.json()
     assert.equal(response.status,200)
     assert.equal(value.email,account)
     assert.deepEqual(value.data.assets.map(a=>a.name),[name])
   }
-  assert.equal((await update(main,betaA,entry(randomUUID(),'Stale guest form'),2)).status,409)
-  accepted=betaB
+  assert.equal((await update(main,aId,entry(randomUUID(),'Stale guest form'),2)).status,409)
+  // A Google account with a changed email retains its workspace. A different
+  // Google subject claiming the old non-owner email does not inherit it.
+  const changed=await signIn('updated@example.com','account-a')
+  const sameEmailNew=await signIn(betaA,'account-d')
+  assert.equal((await (await read(changed)).json()).data.assets[0].name,'Guest A')
+  assert.equal((await (await read(sameEmailNew)).json()).data.assets.length,0)
+  assert.equal((await update(sameEmailNew,aId,entry(randomUUID(),'stale same-email form'))).status,409)
+  signup='false'
   assert.equal((await read(a)).status,401)
-  assert.equal((await read(b)).status,200)
+  assert.equal((await read(b)).status,401)
+  assert.equal((await read(main)).status,200)
 })

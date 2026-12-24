@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { env, required, error, seal, unseal, load, commit } from './core.mjs'
 import { ingest, messageKey, selectedSenders } from './gmail-alerts.mjs'
-import { ownerId, allowedUsers } from './login.mjs'
+import { ownerId, ownerEmail, publicUserId } from './login.mjs'
 import { savePending, consumePending, saveConnection, getConnection, patchConnection, disconnectConnection } from './storage.mjs'
 
 const scope = 'https://www.googleapis.com/auth/gmail.readonly'
@@ -11,12 +11,14 @@ const digest = str => createHash('sha256').update(str).digest('base64url')
 const random = () => randomBytes(32).toString('base64url')
 const now = () => new Date().toISOString()
 
-// The caller's ID is obtained from a verified, invited login. Resolve the
-// authorized email server-side, never from browser-supplied Gmail settings.
-function account(userId) {
-  const user = allowedUsers().find(user => user.id === userId)
-  if (!user) throw error('Please sign in with an invited account.', 403)
-  return user
+// API handlers pass only the identity authenticated by the signed session
+// (or the configured owner for the scheduled scan), never browser input.
+function account(identity) {
+  const { id, email } = identity || {}
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id) ||
+      typeof email !== 'string' || !email || (id === ownerId() && email !== ownerEmail()))
+    throw error('Please sign in with your Google account.', 403)
+  return { id, email }
 }
 
 function settings(input) {
@@ -27,7 +29,7 @@ function settings(input) {
 }
 
 async function google(url, options) {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(7000) })
+  const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(7000) })
   if (!response.ok) throw error('Gmail could not complete this request. Try again or reconnect Gmail.', 502)
   return response.json()
 }
@@ -38,8 +40,8 @@ const gmail = (access, path) => google('https://gmail.googleapis.com/gmail/v1/us
   headers: { Authorization: 'Bearer ' + access }
 })
 
-export async function begin(userId, input) {
-  account(userId)
+export async function begin(identity, input) {
+  const { id: userId, email } = account(identity)
   const options = settings(input)
   const { client_id } = auth()
   seal('check', userId) // Fail before consent if token encryption is unavailable.
@@ -49,15 +51,17 @@ export async function begin(userId, input) {
     expires_at: new Date(Date.now() + 600000).toISOString()
   })
   const query = new URLSearchParams({
-    response_type: 'code', client_id, redirect_uri: callback(), scope,
+    response_type: 'code', client_id, redirect_uri: callback(),
+    scope: userId === ownerId() ? scope : 'openid email ' + scope,
+    login_hint: email,
     access_type: 'offline', prompt: 'consent', state,
     code_challenge: digest(verifier), code_challenge_method: 'S256'
   })
   return { state, url: 'https://accounts.google.com/o/oauth2/v2/auth?' + query }
 }
 
-export async function finish(code, state, cookie, userId) {
-  const { email } = account(userId)
+export async function finish(code, state, cookie, identity) {
+  const { id: userId, email } = account(identity)
   if (!code || !state || state !== cookie) throw error('Gmail connection expired.')
   // A callback from a different signed-in account must never consume this
   // user's pending OAuth grant, even if it carries the same state cookie.
@@ -68,6 +72,17 @@ export async function finish(code, state, cookie, userId) {
   })
   if (!tokens.refresh_token || !tokens.access_token || !tokens.scope?.split(' ').includes(scope))
     throw error('Google did not grant offline Gmail access.')
+  // Matching an email address alone is insufficient for public registrations:
+  // Google Workspace addresses may be reassigned. Bind consent to the same
+  // stable Google subject that selects this signed-in user's private workspace.
+  if (userId !== ownerId()) {
+    const profile = await google('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: 'Bearer ' + tokens.access_token }
+    })
+    if (![true, 'true'].includes(profile.email_verified) || typeof profile.email !== 'string' || profile.email.toLowerCase() !== email.toLowerCase() ||
+        !profile.sub || publicUserId(profile.sub) !== userId)
+      throw error('Choose the Google account used to sign in to WealthWise.', 403)
+  }
   const { emailAddress } = await gmail(tokens.access_token, 'profile')
   if (emailAddress?.toLowerCase() !== email.toLowerCase()) throw error('Choose the Gmail account used to sign in to WealthWise.', 403)
   await saveConnection({
@@ -77,8 +92,8 @@ export async function finish(code, state, cookie, userId) {
   }, pending.state_hash)
 }
 
-export async function status(userId, message) {
-  account(userId)
+export async function status(identity, message) {
+  const { id: userId } = account(identity)
   const row = await getConnection(userId)
   const isOwner = userId === ownerId()
   const defaultSenders = isOwner ? selectedSenders(env('BANK_SENDERS')?.split(',')) || [] : []
@@ -89,32 +104,32 @@ export async function status(userId, message) {
   }
 }
 
-export async function configure(userId, input) {
-  account(userId)
+export async function configure(identity, input) {
+  const { id: userId } = account(identity)
   const options = settings(input)
   const row = await patchConnection(userId, {
     ...options, page_token: null, window_end: null, last_error: null
   }, 'free')
   if (!row) throw error('Connect Gmail first or wait until the current scan finishes.', 409)
-  return status(userId, 'Gmail settings saved.')
+  return status(identity, 'Gmail settings saved.')
 }
 
-export async function disconnect(userId) {
-  account(userId)
+export async function disconnect(identity) {
+  const { id: userId } = account(identity)
   // Remove the local token even if Google is unavailable or already revoked it.
   const row = await disconnectConnection(userId)
   if (row) {
     try {
       const r = await fetch('https://oauth2.googleapis.com/revoke', {
         method: 'POST', body: new URLSearchParams({ token: unseal(row.encrypted_token, userId) }),
-        signal: AbortSignal.timeout(7000)
+        redirect: 'error', signal: AbortSignal.timeout(7000)
       })
       if (!r.ok) throw error('Revocation failed.')
     } catch {
-      return status(userId, 'Disconnected. Remove WealthWise access in your Google Account to confirm revocation.')
+      return status(identity, 'Disconnected. Remove WealthWise access in your Google Account to confirm revocation.')
     }
   }
-  return status(userId, 'Gmail disconnected.')
+  return status(identity, 'Gmail disconnected.')
 }
 
 async function fetchPage(conn, userId) {
@@ -137,8 +152,8 @@ async function fetchPage(conn, userId) {
   return { data, revision, count, end, next: list.nextPageToken || null, changed: unseen.length > 0 }
 }
 
-export async function sync(userId) {
-  const { email } = account(userId)
+export async function sync(identity) {
+  const { id: userId, email } = account(identity)
   const lease = new Date(Date.now() + 90000).toISOString()
   const conn = await patchConnection(userId, { lease_until: lease, last_attempt: now() }, 'free')
   if (!conn) throw error('Connect Gmail first or wait until the current scan finishes.', 409)

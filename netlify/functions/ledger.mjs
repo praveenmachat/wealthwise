@@ -4,7 +4,7 @@ import {apply} from '../../web/ledger.mjs'
 
 export default safe(async req => {
   const {id, email} = await identify(req)
-  accountCheck(req,email)
+  accountCheck(req,{id,email})
   if (req.method !== 'GET') originCheck(req)
   let row = await load(id)
   if (req.method === 'POST') {
@@ -23,7 +23,7 @@ export default safe(async req => {
     }
     row = await commit(id, next, revision)
   } else if (req.method !== 'GET') throw error('Method not allowed.', 405)
-  return json({email, revision:row.revision, data:ledgerView(row.data)})
+  return json({email, accountId:id, revision:row.revision, data:ledgerView(row.data)})
 })
 export const config = {path:'/api/ledger',method:['GET','POST']}
 

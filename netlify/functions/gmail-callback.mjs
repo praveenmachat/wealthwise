@@ -8,8 +8,8 @@ export default async req => {
   const cookie = req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-ww3gmail=([a-zA-Z0-9_-]+)/)?.[1]
   let result = 'error'
   try {
-    const { id } = owner(req)
-    await finish(params.get('code'), params.get('state'), cookie, id)
+    const identity = owner(req)
+    await finish(params.get('code'), params.get('state'), cookie, identity)
     result = 'connected'
   } catch { /* Never redirect with a code, token, or provider error. */ }
   return new Response(null, {

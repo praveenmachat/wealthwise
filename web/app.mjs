@@ -18,18 +18,18 @@ function notify(message){
 }
 function signedOut(reason=''){
   sessionEpoch++;modalSerial++;formSubmit=null
-  s.data=null;s.mail=null;s.email=null;s.revision=null;s.q='';s.filter='';s.tab='home';s.mask=false
+  s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.filter='';s.tab='home';s.mask=false
   clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
   root.innerHTML=login(reason)
 }
 if(sessionChannel)sessionChannel.onmessage=({data})=>{
-  if(data?.signedOut||(s.email&&data?.email&&s.email!==data.email))signedOut('Your account changed in another tab. Sign in to continue.')
+  if(data?.signedOut||(s.accountId&&(data?.accountId?s.accountId!==data.accountId:!!data?.email)))signedOut('Your account changed in another tab. Sign in to continue.')
 }
 async function api(name,payload){
   let response
-  const epoch=sessionEpoch,email=s.email
-  const headers={...(email?{'X-WealthWise-Account':email}:{}),...(payload?{'Content-Type':'application/json'}:{})}
+  const epoch=sessionEpoch,accountId=s.accountId
+  const headers={...(accountId?{'X-WealthWise-Account':accountId}:{}),...(payload?{'Content-Type':'application/json'}:{})}
   try{
     response=await fetch('/api/'+name,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(30000),headers,
       ...(payload?{method:'POST',body:JSON.stringify(payload)}:{})})
@@ -41,7 +41,11 @@ async function api(name,payload){
   }
   const result=await response.json().catch(()=>null)
   if(epoch!==sessionEpoch)throw Object.assign(new Error('The session changed.'),{status:401})
-  if(email&&['ledger','nav'].includes(name)&&result?.email&&result.email!==email){
+  if(response.status===409&&result?.error==='Your sign-in changed. Refresh before trying again.'){
+    signedOut('Your account changed. Sign in to continue.')
+    throw Object.assign(new Error('The session changed.'),{status:401})
+  }
+  if(response.ok&&['ledger','nav'].includes(name)&&(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result?.accountId||'')||(accountId&&result.accountId!==accountId))){
     signedOut('Your account changed. Sign in to continue.')
     throw Object.assign(new Error('The session changed.'),{status:401})
   }
@@ -98,9 +102,10 @@ async function refreshFx(){
 }
 async function reload(){
   const row=await api('ledger')
-  const first=!s.email
+  const first=!s.accountId
   Object.assign(s,row)
-  if(first)sessionChannel?.postMessage({email:s.email})
+  // Include email to tell legacy tabs to clear themselves too. Current tabs compare account IDs.
+  if(first)sessionChannel?.postMessage({accountId:s.accountId,email:s.email})
   void refreshFx()
   draw()
   try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){
@@ -108,10 +113,10 @@ async function reload(){
   }
 }
 async function recheckSession(){
-  const email=s.email
-  if(!email||document.visibilityState==='hidden')return
+  const accountId=s.accountId
+  if(!accountId||document.visibilityState==='hidden')return
   try{await api('ledger')}catch{
-    if(s.email===email)signedOut('Could not verify this account. Sign in to continue.')
+    if(s.accountId===accountId)signedOut('Could not verify this account. Sign in to continue.')
   }
 }
 document.addEventListener('visibilitychange',()=>{void recheckSession()})
@@ -670,7 +675,7 @@ try{
   }
   if(query.has('gmail'))notify(query.get('gmail')==='connected'?(s.mail?.automaticScans?'Gmail connected. New bank emails will be checked automatically.':'Gmail connected. Use Scan now to import new bank emails.'):'Gmail was not connected. Check the selected Google account and try again.')
 }catch(e){
-  signedOut(query.get('login')==='error'?'Sign-in failed. Select an invited Google account and try again.':e.status===401?'':e.message)
+  signedOut(query.get('login')==='error'?'Sign-in failed. Select your verified Google account and try again.':e.status===401?'':e.message)
   if(query.get('login')==='error')sessionChannel?.postMessage({signedOut:true})
 }
 

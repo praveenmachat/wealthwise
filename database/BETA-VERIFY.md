@@ -1,7 +1,7 @@
 # Beta database verification (non-destructive)
 
-Do not test mutations against the original user's singleton. Do not enable or
-share beta access until database and end-to-end tests pass. Record only counts,
+Do not test mutations against the original user's singleton. Check database and end-to-end isolation before wider
+beta sharing. Record only counts,
 booleans and error status in audit output; never dump the production document,
 server credential, user identities or Gmail token.
 
@@ -25,21 +25,24 @@ server credential, user identities or Gmail token.
 
 Use the actual deployed Netlify functions for authenticated integration tests;
 use local mocks for deliberate stale-write and tampered-session tests. Only use
-two new, explicitly approved test identities/empty workspaces, not the owner's
+two new test identities you control or have permission to use/empty workspaces, not the owner's
 data. No test should delete existing data.
 
 - An unauthenticated browser cannot access financial APIs, and the direct
   Supabase public RPC with absent/incorrect server header is denied. Authenticated
   Supabase user JWTs must not have RPC execute permission.
-- An approved beta identity sees an empty workspace, rather than the owner's
-  records. A second approved identity also starts empty; unapproved identities
-  cannot sign in. A's writes must never appear for B or the owner.
+- A new verified Google identity sees an empty workspace, rather than the owner's
+  records, without being separately added to a WealthWise email allowlist. A
+  second verified identity also starts empty; unverified or malformed Google
+  identities are rejected. Confirm Google OAuth consent settings permit each
+  account to sign in and grant optional Gmail access. A's writes must never appear for B or the owner.
 - For an isolated test tenant, create-only writes create etag 1, repeated create
   leaves data unchanged, matching-etag writes update and advance etag, stale
   writes return conflict, owner mismatch fails, and deletion is unsupported.
   Use synthetic data and test IDs only, not production records.
-- Login, Gmail OAuth callback and session revocation/removal from the invite
-  allowlist must always bind to the authenticated identity. Verify no callback
+- Login and Gmail OAuth callback must always bind to the authenticated identity.
+  A public workspace uses the verified Google subject ID, not a submitted email
+  address; confirm sessions cannot be reinterpreted by an older deployment. Verify no callback
   uses the original owner's stored pending state and no request parameter,
   header or JSON body can select another tenant ID.
 - Verify the existing owner can still log in and read existing assets/transactions;
@@ -48,6 +51,6 @@ data. No test should delete existing data.
 - Ensure production private data is neither returned by the browser cache nor
   shown after signing out and switching accounts.
 
-If any check fails, leave the invite list closed and fix and retest; there is no
+If any check fails, set BETA_SELF_REGISTRATION=false and redeploy to pause self-registration, fix and retest; there is no
 need to roll back the additive table merely to keep the existing single-owner
 application running.

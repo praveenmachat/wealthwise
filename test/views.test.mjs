@@ -86,6 +86,9 @@ test('login errors, imported titles and live search terms are rendered as text',
   const start = dom(login(text))
   assert.equal(start.querySelector('[role="alert"]').textContent, text)
   assert.equal(start.querySelector('.signin').getAttribute('href'), '/api/login')
+  assert.match(start.querySelector('.access').textContent, /New users receive their own empty workspace/)
+  assert.match(start.querySelector('.access').textContent, /separate consent/)
+  assert.doesNotMatch(start.querySelector('.access').textContent, /invite-only|invited Google account/i)
   assert.equal(start.querySelector('[onerror]'), null)
   const s = state({ tab: 'flow', q: text })
   s.data.transactions[0].title = text

@@ -9,8 +9,7 @@ const { load, commit, limit } = await import('../server/storage.mjs')
 const token = randomBytes(32).toString('base64url')
 const url = 'https://example.supabase.co'
 process.env.OWNER_EMAIL = 'owner@example.com'
-process.env.BETA_ALLOWED_EMAILS = 'guest@example.com'
-const { ownerId,userId }=await import('../server/login.mjs')
+const { ownerId,publicUserId }=await import('../server/login.mjs')
 const user=ownerId()
 beforeEach(() => {
   mocks.clear()
@@ -112,7 +111,7 @@ test('preview namespaces never access production Supabase', async t => {
 })
 
 test('production scopes new accounts to their own RPC key, never the legacy owner key', async t => {
-  const guest=userId('guest@example.com')
+  const guest=publicUserId('guest-subject')
   const entries=new Map()
   const keys=[]
   t.mock.method(globalThis,'fetch',async (href,opts)=>{

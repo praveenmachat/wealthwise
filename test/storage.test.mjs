@@ -6,10 +6,9 @@ const mock = mockStore()
 const { load, commit, limit, getConnection, patchConnection, saveConnection, savePending,
   consumePending, disconnectConnection } = await import('../server/storage.mjs')
 process.env.OWNER_EMAIL = 'owner@example.com'
-process.env.BETA_ALLOWED_EMAILS = 'a@example.com,b@example.com'
-const { ownerId, userId } = await import('../server/login.mjs')
+const { ownerId, publicUserId } = await import('../server/login.mjs')
 const id = ownerId()
-const a = userId('a@example.com'), b = userId('b@example.com')
+const a = publicUserId('account-a'), b = publicUserId('account-b')
 const future = () => new Date(Date.now() + 100_000).toISOString()
 const pending = (hash = 'state') => ({ state_hash: hash, user_id: id, expires_at: future(), verifier: 'secret' })
 const connection = { user_id: id, email: 'user@example.org', encrypted_token: 'ciphertext', lease_until: null }
@@ -99,7 +98,7 @@ test('concurrent requests cannot exceed the hourly ticket budget', async t => {
   }
 })
 
-test('invited workspaces start blank; independent edits, revisions and Gmail state cannot cross accounts', async () => {
+test('public workspaces start blank; independent edits, revisions and Gmail state cannot cross accounts', async () => {
   const initial = await load(id)
   const ownerState = {...initial.data, assets:[{title:'owner'}]}
   await commit(id, ownerState, 1)
@@ -118,7 +117,5 @@ test('invited workspaces start blank; independent edits, revisions and Gmail sta
   assert.equal(await getConnection(b), null)
   assert.equal(await getConnection(id), null)
   assert.equal((await getConnection(a)).user_id,a)
-  process.env.BETA_ALLOWED_EMAILS='b@example.com'
-  try { await assert.rejects(load(a), {status:403}) }
-  finally { process.env.BETA_ALLOWED_EMAILS='a@example.com,b@example.com' }
+  await assert.rejects(load('workspaces/'+id), {status:403})
 })

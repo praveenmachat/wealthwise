@@ -2,7 +2,7 @@ import {safe,identify,accountCheck,json,error,limit,load,commit,originCheck,ledg
 import {fetchQuotes,findSchemes,updateNavValues} from '../../server/nav.mjs'
 export default safe(async req=>{
   const {id,email}=await identify(req)
-  accountCheck(req,email)
+  accountCheck(req,{id,email})
   if(req.method==='GET'){
     const q=new URL(req.url).searchParams.get('q')?.trim()||''
     if(q.length<2||q.length>120)throw error('Enter a fund name or AMFI scheme code.')
@@ -17,6 +17,6 @@ export default safe(async req=>{
     const data=updateNavValues(row.data,await fetchQuotes())
     if(data!==row.data)row=await commit(id,data,row.revision)
   }
-  return json({email,revision:row.revision,data:ledgerView(row.data)})
+  return json({email,accountId:id,revision:row.revision,data:ledgerView(row.data)})
 })
 export const config={path:'/api/nav',method:['GET','POST']}
