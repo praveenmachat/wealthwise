@@ -121,7 +121,7 @@ test('Gmail connection and deduplication data survive edits without reaching led
   const cookie = await setup(t), id = ownerId()
   const expires_at = new Date(Date.now() + 60000).toISOString()
   await storage.savePending({ user_id: id, state_hash: 'private-state', expires_at })
-  await storage.consumePending('private-state')
+  await storage.consumePending('private-state', id)
   await storage.saveConnection({ user_id: id, token: 'private-token' }, 'private-state')
   await storage.commit(id, { ...emptyState(), processed: ['private-message-key'] }, 1)
   const before = await result(await read(cookie))
@@ -177,4 +177,54 @@ test('transaction categories persist for the owner only and survive transactions
     headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' }, body: '{}' }))
   assert.equal(refreshed.status, 200)
   assert.deepEqual((await refreshed.json()).data, spent.data)
+})
+
+test('invited accounts get independent blank ledgers and stale account mutations are denied', async t => {
+  store.clear()
+  const oldNetlify=globalThis.Netlify
+  const betaA='friend-a@example.com', betaB='friend-b@example.com'
+  let accepted=[betaA,betaB].join(',')
+  globalThis.Netlify={env:{get:k=>k==='BETA_ALLOWED_EMAILS'?accepted:config[k]}}
+  t.after(()=>{if(oldNetlify===undefined) delete globalThis.Netlify;else globalThis.Netlify=oldNetlify})
+  let activeEmail=email
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url==='https://oauth2.googleapis.com/token')return Response.json({access_token:'mock-access'})
+    assert.equal(url,'https://openidconnect.googleapis.com/v1/userinfo')
+    return Response.json({email:activeEmail,email_verified:true})
+  })
+  async function signIn(address){
+    activeEmail=address
+    const start=await login(new Request(origin+'/api/login'))
+    const state=new URL(start.headers.get('location')).searchParams.get('state')
+    const done=await callback(new Request(origin+'/api/gmail/callback?code=demo&state='+state,{
+      headers:{Cookie:start.headers.get('set-cookie').split(';')[0]}
+    }))
+    return done.headers.getSetCookie().find(c=>c.startsWith('__Host-ww3session='))?.split(';')[0]
+  }
+  const main=await signIn(email), a=await signIn(betaA), b=await signIn(betaB)
+  for(const c of [main,a,b])assert.ok(c)
+  assert.equal(await signIn('not-invited@example.com'),undefined)
+  const entry=(id,name)=>({op:'asset',item:{...asset,id,name}})
+  const update=(cookie,account,action,revision=1)=>ledger(new Request(origin+'/api/ledger',{
+    method:'POST',headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json',
+      ...(account?{'X-WealthWise-Account':account}:{})},body:JSON.stringify({revision,action})}))
+  const first=(await (await read(main)).json())
+  assert.equal(first.data.assets.length,0)
+  assert.equal((await update(main,email,entry(randomUUID(),'Owner only'))).status,200)
+  const blank=(await (await read(a)).json())
+  assert.deepEqual(blank,{email:betaA,revision:1,data:{assets:[],transactions:[],reviews:[]}})
+  assert.equal((await update(a,email,entry(randomUUID(),'Stale owner form'))).status,409)
+  assert.equal((await update(a,null,entry(randomUUID(),'Stale legacy form'))).status,409)
+  assert.equal((await update(a,betaA,entry(randomUUID(),'Guest A'))).status,200)
+  assert.equal((await update(b,betaB,entry(randomUUID(),'Guest B'))).status,200)
+  for(const [cookie,name,account] of [[main,'Owner only',email],[a,'Guest A',betaA],[b,'Guest B',betaB]]){
+    const response=await read(cookie), value=await response.json()
+    assert.equal(response.status,200)
+    assert.equal(value.email,account)
+    assert.deepEqual(value.data.assets.map(a=>a.name),[name])
+  }
+  assert.equal((await update(main,betaA,entry(randomUUID(),'Stale guest form'),2)).status,409)
+  accepted=betaB
+  assert.equal((await read(a)).status,401)
+  assert.equal((await read(b)).status,200)
 })

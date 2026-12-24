@@ -8,7 +8,10 @@ const mocks = mockStore()
 const { load, commit, limit } = await import('../server/storage.mjs')
 const token = randomBytes(32).toString('base64url')
 const url = 'https://example.supabase.co'
-const user = 'owner-id'
+process.env.OWNER_EMAIL = 'owner@example.com'
+process.env.BETA_ALLOWED_EMAILS = 'guest@example.com'
+const { ownerId,userId }=await import('../server/login.mjs')
+const user=ownerId()
 beforeEach(() => {
   mocks.clear()
   mocks.deploy.context = 'production'
@@ -106,4 +109,28 @@ test('preview namespaces never access production Supabase', async t => {
   await commit(user, initial.data, initial.revision)
   assert.equal(spy.mock.callCount(), 0)
   assert.equal(mocks.snapshots.size, 1)
+})
+
+test('production scopes new accounts to their own RPC key, never the legacy owner key', async t => {
+  const guest=userId('guest@example.com')
+  const entries=new Map()
+  const keys=[]
+  t.mock.method(globalThis,'fetch',async (href,opts)=>{
+    const body=JSON.parse(opts.body)
+    keys.push(body.p_key)
+    const entry=entries.get(body.p_key)??null
+    if(href.endsWith('/ww_store_read')) return Response.json({entry})
+    if((entry?.etag??null)!==body.p_etag) return Response.json({modified:false,etag:null})
+    const etag=String(Number(entry?.etag??'0')+1)
+    entries.set(body.p_key,{data:body.p_data,etag})
+    return Response.json({modified:true,etag})
+  })
+  const initial=await load(user)
+  await commit(user,{...initial.data,assets:[{title:'owner'}]},1)
+  assert.deepEqual(await load(guest),initial)
+  await commit(guest,{...initial.data,assets:[{title:'guest'}]},1)
+  assert.equal((await load(user)).data.assets[0].title,'owner')
+  assert.equal((await load(guest)).data.assets[0].title,'guest')
+  assert.deepEqual(new Set(keys),new Set(['workspace','workspaces/'+guest]))
+  assert.equal(entries.get('workspaces/'+guest).data.owner,guest)
 })

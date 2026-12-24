@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, hkdfSync } from 'node:crypto'
 import { mockStore } from './storage-mock.mjs'
-import { owner, ownerId, finishLogin } from '../server/login.mjs'
+import { owner, ownerId, userId, allowedUsers, finishLogin } from '../server/login.mjs'
 import login from '../netlify/functions/login.mjs'
 
 const base = 'https://private.example'
 const ownerAddress = 'account@example.com'
 const config = {
-  OWNER_EMAIL: ownerAddress, APP_URL: base,
+  OWNER_EMAIL: ownerAddress, APP_URL: base, BETA_ALLOWED_EMAILS: '',
   GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'private-test-value',
   TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64')
 }
@@ -37,6 +37,8 @@ async function start() {
   assert.match(params.get('state'), /^login_/)
   assert.doesNotMatch(auth.href, /private-test-value|account%40|gmail\.readonly/)
   const cookie = response.headers.get('Set-Cookie').split(';')[0]
+  assert.ok(response.headers.getSetCookie().some(c => c.startsWith('__Host-ww3session=;') && c.endsWith('Max-Age=0')))
+  assert.ok(response.headers.getSetCookie().some(c => c.startsWith('__Host-ww3gmail=;') && c.endsWith('Max-Age=0')))
   const url = params.get('redirect_uri') + '?code=simulated&state=' + params.get('state')
   return {
     params, cookie, callback: new Request(url, { headers: { Cookie: cookie } })
@@ -56,7 +58,7 @@ function provider(t, profile) {
   return codes
 }
 
-test('Sign-in requires owner email, PKCE and state, then returns only an expiring secure cookie', async t => {
+test('Owner sign-in requires verified email, PKCE and state, then returns only an expiring secure cookie', async t => {
   setup(t)
   mockStore()
   const { default: callback } = await import('../netlify/functions/gmail-callback.mjs')
@@ -106,4 +108,52 @@ test('Logout requires a same-origin POST and clears all login cookies', async t 
   assert.equal(result.status, 200)
   assert.equal(result.headers.getSetCookie().length, 3)
   assert.ok(result.headers.getSetCookie().every(c => c.endsWith('Max-Age=0')))
+})
+
+test('Invite-only beta creates separate signed identities and rejects revoked or tampered sessions', async t => {
+  setup(t)
+  const first = 'friend@example.org', second = 'another@example.org'
+  process.env.BETA_ALLOWED_EMAILS = ' ' + first.toUpperCase() + ', ' + first + ',,invalid,' + ownerAddress + ',' + second
+  assert.deepEqual(allowedUsers().map(user => user.email), [ownerAddress, first, second])
+  assert.equal(userId(ownerAddress), ownerId())
+  assert.notEqual(userId(first), ownerId())
+  assert.notEqual(userId(first), userId(second))
+  assert.equal(userId(first.toUpperCase()), userId(first))
+  const profile = { email: first.toUpperCase(), email_verified: true }
+  provider(t, profile)
+  const signIn = async () => {
+    const response = await finishLogin((await start()).callback)
+    assert.equal(response.headers.get('Location'), base + '/')
+    return response.headers.getSetCookie().find(c => c.startsWith('__Host-ww3session=')).split(';')[0]
+  }
+  const a = await signIn()
+  profile.email = second
+  const b = await signIn()
+  assert.deepEqual(owner(request(a)), { id: userId(first), email: first })
+  assert.deepEqual(owner(request(b)), { id: userId(second), email: second })
+  const tampered = a.replace(Buffer.from(first).toString('base64url'), Buffer.from(ownerAddress).toString('base64url'))
+  assert.throws(() => owner(request(tampered)), { status: 401 })
+  process.env.BETA_ALLOWED_EMAILS = second
+  assert.throws(() => owner(request(a)), { status: 401 })
+  assert.deepEqual(owner(request(b)), { id: userId(second), email: second })
+  profile.email = first
+  const revoked = await finishLogin((await start()).callback)
+  assert.equal(revoked.headers.get('Location'), base + '/?login=error')
+  assert.doesNotMatch(revoked.headers.get('Set-Cookie'), /ww3session/)
+  profile.email = second
+  profile.email_verified = false
+  const unverified = await finishLogin((await start()).callback)
+  assert.equal(unverified.headers.get('Location'), base + '/?login=error')
+  assert.doesNotMatch(unverified.headers.get('Set-Cookie'), /ww3session/)
+})
+
+test('Legacy signed owner cookie retains the original workspace identity, never a guest identity', t => {
+  setup(t)
+  process.env.BETA_ALLOWED_EMAILS = 'friend@example.org'
+  const nonce = Buffer.alloc(32, 4).toString('base64url')
+  const text = (Math.floor(Date.now() / 1000) + 60) + '.' + nonce
+  const key = hkdfSync('sha256', Buffer.from(config.TOKEN_ENCRYPTION_KEY, 'base64'), 'wealthwise-private-v1', 'cookie:__Host-ww3session', 32)
+  const signature = createHmac('sha256', key).update(base + '\0' + ownerId() + '\0' + text).digest('base64url')
+  const legacy = '__Host-ww3session=' + text + '.' + signature
+  assert.deepEqual(owner(request(legacy)), { id: ownerId(), email: ownerAddress })
 })

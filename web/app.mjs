@@ -8,7 +8,8 @@ import {readImage} from './ocr.mjs'
 const $=selector=>document.querySelector(selector)
 const root=$('#root'),sheet=$('#sheet'),inside=$('#inside'),toast=$('#toast')
 const s={tab:'home',month:today().slice(0,7),currency:'AED',q:'',filter:'',data:null,mail:null,mask:false}
-let busy=false,installEvent,noticeTimer,formSubmit,modalSerial=0
+let busy=false,installEvent,noticeTimer,formSubmit,modalSerial=0,sessionEpoch=0
+const sessionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('wealthwise-session-v2'):null
 const id=()=>crypto.randomUUID()
 function notify(message){
   clearTimeout(noticeTimer)
@@ -16,21 +17,34 @@ function notify(message){
   noticeTimer=setTimeout(()=>toast.hidden=true,5200)
 }
 function signedOut(reason=''){
-  s.data=null;s.mail=null;s.email=null
+  sessionEpoch++;modalSerial++;formSubmit=null
+  s.data=null;s.mail=null;s.email=null;s.revision=null;s.q='';s.filter='';s.tab='home';s.mask=false
+  clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
   root.innerHTML=login(reason)
 }
+if(sessionChannel)sessionChannel.onmessage=({data})=>{
+  if(data?.signedOut||(s.email&&data?.email&&s.email!==data.email))signedOut('Your account changed in another tab. Sign in to continue.')
+}
 async function api(name,payload){
   let response
+  const epoch=sessionEpoch,email=s.email
+  const headers={...(email?{'X-WealthWise-Account':email}:{}),...(payload?{'Content-Type':'application/json'}:{})}
   try{
-    response=await fetch('/api/'+name,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(30000),
-      ...(payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{})})
+    response=await fetch('/api/'+name,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(30000),headers,
+      ...(payload?{method:'POST',body:JSON.stringify(payload)}:{})})
   }catch{throw new Error('Connection unavailable. Reconnect and refresh to check the latest balance.')}
+  if(epoch!==sessionEpoch)throw Object.assign(new Error('The session changed.'),{status:401})
   if(response.status===401){
     signedOut()
     throw Object.assign(new Error('Sign in to continue.'),{status:401})
   }
   const result=await response.json().catch(()=>null)
+  if(epoch!==sessionEpoch)throw Object.assign(new Error('The session changed.'),{status:401})
+  if(email&&['ledger','nav'].includes(name)&&result?.email&&result.email!==email){
+    signedOut('Your account changed. Sign in to continue.')
+    throw Object.assign(new Error('The session changed.'),{status:401})
+  }
   if(!response.ok||!result)throw Object.assign(new Error(result?.error || 'Could not reach WealthWise. Try again.'),{status:response.status})
   return result
 }
@@ -84,13 +98,24 @@ async function refreshFx(){
 }
 async function reload(){
   const row=await api('ledger')
+  const first=!s.email
   Object.assign(s,row)
+  if(first)sessionChannel?.postMessage({email:s.email})
   void refreshFx()
   draw()
   try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){
     if(e.status!==401){s.mail={unavailable:true};draw();notify('Gmail settings are temporarily unavailable.')}
   }
 }
+async function recheckSession(){
+  const email=s.email
+  if(!email||document.visibilityState==='hidden')return
+  try{await api('ledger')}catch{
+    if(s.email===email)signedOut('Could not verify this account. Sign in to continue.')
+  }
+}
+document.addEventListener('visibilitychange',()=>{void recheckSession()})
+window.addEventListener('pageshow',event=>{if(event.persisted)void recheckSession()})
 async function save(action){
   apply(s.data,action)
   const row=await api('ledger',{revision:s.revision,action})
@@ -491,7 +516,7 @@ function gmailForm(){
   modal('Gmail sync',`<form>
     ${m.connected?`<b class="green">Connected · ${esc(m.email)}</b><small>${m.lastSync?'Last checked '+esc(new Date(m.lastSync).toLocaleString()):'Waiting for the first scan.'}</small>`:''}
     ${m.lastError?`<div class="warn">${esc(m.lastError)}</div>`:''}
-    <p>WealthWise checks new mail from the senders you select every 15 minutes. Google grants read-only mailbox access. You can disconnect at any time.</p>
+    <p>${m.automaticScans?'WealthWise checks new mail from the senders you select every 15 minutes.':'During beta, use Scan now to check new mail from the senders you select.'} Google grants read-only mailbox access. You can disconnect at any time.</p>
     <label>Bank alert senders<textarea name="senders" rows="3" required placeholder="alerts@example.com">${esc(m.senders?.join('\n'))}</textarea></label>
     <small>Enter up to 10 exact email addresses, one per line. Older messages are skipped.</small>
     <label class="check"><input type="checkbox" name="auto" ${m.connected&&!m.auto?'':'checked'}>Automatically save clear transactions</label>
@@ -554,12 +579,12 @@ async function click(b){
     case 'review':entryForm(s.data.reviews.find(t=>t.id===key),true);break
     case 'mail':s.mail=await api('gmail',{action:'status'});draw();gmailForm();break
     case 'sync':case 'disconnect':{
-      if(act==='disconnect'&&!confirm('Stop automatic imports and remove the Gmail connection? Saved entries will remain.'))return
+      if(act==='disconnect'&&!confirm('Disconnect Gmail and stop email imports? Saved entries will remain.'))return
       const m=await api('gmail',{action:act});sheet.close();await reload();notify(m.message||'Updated.');break
     }
     case 'profile':
       modal('My account',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Manage Gmail','mail','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
-    case 'logout':await api('login',{});signedOut();break
+    case 'logout':await api('login',{});signedOut();sessionChannel?.postMessage({signedOut:true});break
   }
 }
 document.addEventListener('click',e=>{
@@ -643,8 +668,9 @@ try{
       case 'assets':s.tab='assets';draw();break
     }
   }
-  if(query.has('gmail'))notify(query.get('gmail')==='connected'?'Gmail connected. New bank emails will be checked automatically.':'Gmail was not connected. Check the selected Google account and try again.')
+  if(query.has('gmail'))notify(query.get('gmail')==='connected'?(s.mail?.automaticScans?'Gmail connected. New bank emails will be checked automatically.':'Gmail connected. Use Scan now to import new bank emails.'):'Gmail was not connected. Check the selected Google account and try again.')
 }catch(e){
-  signedOut(query.get('login')==='error'?'Sign-in failed. Select the owner Google account and try again.':e.status===401?'':e.message)
+  signedOut(query.get('login')==='error'?'Sign-in failed. Select an invited Google account and try again.':e.status===401?'':e.message)
+  if(query.get('login')==='error')sessionChannel?.postMessage({signedOut:true})
 }
 

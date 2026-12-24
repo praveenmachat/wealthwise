@@ -3,6 +3,8 @@ import { ownerId } from '../../server/login.mjs'
 import { sync } from '../../server/gmail.mjs'
 
 export default async () => {
+  // Keep existing owner automation. Invited beta users explicitly sync on
+  // demand until scheduling can be bounded per account.
   const id = ownerId()
   if (!await getConnection(id)) return
   try { await sync(id) } catch {

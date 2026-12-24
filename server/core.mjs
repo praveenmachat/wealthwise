@@ -1,4 +1,5 @@
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
+import { ownerEmail } from './login.mjs';
 export { owner as identify } from './login.mjs';
 export { load, commit, limit } from './storage.mjs';
 export const env=k=>globalThis.Netlify?.env?.get(k)||process.env[k];
@@ -20,6 +21,12 @@ export async function body(req){
  return result;
 }
 export function originCheck(req){const o=req.headers.get('origin');if(o!==required('APP_URL'))throw error('Request origin does not match this app.',403);}
+// Prevent a stale tab from applying an old account's pending form to a new session.
+export function accountCheck(req,email){
+ const selected=req.headers.get('x-wealthwise-account');
+ if((selected!==null&&selected!==email)||(!selected&&req.method!=='GET'&&email!==ownerEmail()))
+  throw error('Your sign-in changed. Refresh before trying again.',409);
+}
 function key(){const k=Buffer.from(required('TOKEN_ENCRYPTION_KEY'),'base64');if(k.length!==32)throw error('The Gmail connection service is not configured.',503);return k;}
 export function seal(value,userId){const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key(),iv);c.setAAD(Buffer.from(userId));return Buffer.concat([iv,c.update(value,'utf8'),c.final(),c.getAuthTag()]).toString('base64');}
 export function unseal(value,userId){const b=Buffer.from(value,'base64'),d=createDecipheriv('aes-256-gcm',key(),b.subarray(0,12));d.setAAD(Buffer.from(userId));d.setAuthTag(b.subarray(-16));return Buffer.concat([d.update(b.subarray(12,-16)),d.final()]).toString('utf8');}

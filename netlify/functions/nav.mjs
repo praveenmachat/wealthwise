@@ -1,7 +1,8 @@
-import {safe,identify,json,error,limit,load,commit,originCheck,ledgerView} from '../../server/core.mjs'
+import {safe,identify,accountCheck,json,error,limit,load,commit,originCheck,ledgerView} from '../../server/core.mjs'
 import {fetchQuotes,findSchemes,updateNavValues} from '../../server/nav.mjs'
 export default safe(async req=>{
   const {id,email}=await identify(req)
+  accountCheck(req,email)
   if(req.method==='GET'){
     const q=new URL(req.url).searchParams.get('q')?.trim()||''
     if(q.length<2||q.length>120)throw error('Enter a fund name or AMFI scheme code.')

@@ -43,7 +43,7 @@ export function supabaseStore() {
       const result = await rpc('write', {
         p_key: name, p_data: data, p_etag: create ? null : options.onlyIfMatch, p_delete: false
       })
-      if (typeof result.modified !== 'boolean' || (name === 'workspace' && result.modified && !validTag(result.etag))) {
+      if (typeof result.modified !== 'boolean' || ((name === 'workspace' || name.startsWith('workspaces/')) && result.modified && !validTag(result.etag))) {
         throw unavailable()
       }
       return result

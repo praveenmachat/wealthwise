@@ -3,6 +3,8 @@ import {load,commit} from '../../server/storage.mjs'
 import {fetchQuotes,updateNavValues} from '../../server/nav.mjs'
 export default async ()=>{
   try{
+    // The owner retains scheduled refreshes; invited beta users refresh
+    // their NAV values explicitly until per-account scheduling is introduced.
     const id=ownerId()
     const row=await load(id)
     if(!row.data.assets.some(a=>a.navHolding))return

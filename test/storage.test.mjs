@@ -5,7 +5,11 @@ import { mockStore } from './storage-mock.mjs'
 const mock = mockStore()
 const { load, commit, limit, getConnection, patchConnection, saveConnection, savePending,
   consumePending, disconnectConnection } = await import('../server/storage.mjs')
-const id = 'owner'
+process.env.OWNER_EMAIL = 'owner@example.com'
+process.env.BETA_ALLOWED_EMAILS = 'a@example.com,b@example.com'
+const { ownerId, userId } = await import('../server/login.mjs')
+const id = ownerId()
+const a = userId('a@example.com'), b = userId('b@example.com')
 const future = () => new Date(Date.now() + 100_000).toISOString()
 const pending = (hash = 'state') => ({ state_hash: hash, user_id: id, expires_at: future(), verifier: 'secret' })
 const connection = { user_id: id, email: 'user@example.org', encrypted_token: 'ciphertext', lease_until: null }
@@ -46,15 +50,15 @@ test('isolates preview builds and refuses missing identities', async () => {
 
 test('OAuth state is single-use and disconnect or a new attempt cancels an in-flight callback', async () => {
   await savePending({ ...pending(), expires_at: '2001-01-01T00:00:00Z' })
-  assert.equal(await consumePending('state'), null)
+  assert.equal(await consumePending('state', id), null)
   await savePending(pending())
-  assert.equal(await consumePending('wrong'), null)
-  const attempts = await Promise.allSettled([consumePending('state'), consumePending('state')])
+  assert.equal(await consumePending('wrong', id), null)
+  const attempts = await Promise.allSettled([consumePending('state', id), consumePending('state', id)])
   assert.equal(attempts.filter(r => r.value?.verifier === 'secret').length, 1)
-  assert.equal(await consumePending('state'), null)
+  assert.equal(await consumePending('state', id), null)
   await savePending(pending('replacement'))
   await assert.rejects(saveConnection(connection, 'state'), { status: 409 })
-  await consumePending('replacement')
+  await consumePending('replacement', id)
   await disconnectConnection(id)
   await assert.rejects(saveConnection(connection, 'replacement'), { status: 409 })
   assert.equal(await getConnection(id), null)
@@ -62,7 +66,7 @@ test('OAuth state is single-use and disconnect or a new attempt cancels an in-fl
 
 test('only one scan can hold a lease and a disconnect invalidates pending imports', async () => {
   await savePending(pending())
-  await consumePending('state')
+  await consumePending('state', id)
   await saveConnection(connection, 'state')
   const initial = await load(id)
   assert.doesNotMatch(JSON.stringify(initial), /secret|ciphertext|example.org/)
@@ -93,4 +97,28 @@ test('concurrent requests cannot exceed the hourly ticket budget', async t => {
     await limit(id, 'other', 1)
     time += 3_600_000
   }
+})
+
+test('invited workspaces start blank; independent edits, revisions and Gmail state cannot cross accounts', async () => {
+  const initial = await load(id)
+  const ownerState = {...initial.data, assets:[{title:'owner'}]}
+  await commit(id, ownerState, 1)
+  assert.deepEqual(await load(a), initial)
+  assert.deepEqual(await load(b), initial)
+  await commit(a, {...initial.data, assets:[{title:'guest A'}]}, 1)
+  await commit(b, {...initial.data, assets:[{title:'guest B'}]}, 1)
+  assert.equal((await load(id)).data.assets[0].title, 'owner')
+  assert.equal((await load(a)).data.assets[0].title, 'guest A')
+  assert.equal((await load(b)).data.assets[0].title, 'guest B')
+  await savePending({...pending(), user_id:a})
+  assert.equal(await consumePending('state',b), null)
+  assert.equal(await consumePending('state',id), null)
+  assert.equal((await consumePending('state',a)).user_id,a)
+  await saveConnection({...connection,user_id:a}, 'state')
+  assert.equal(await getConnection(b), null)
+  assert.equal(await getConnection(id), null)
+  assert.equal((await getConnection(a)).user_id,a)
+  process.env.BETA_ALLOWED_EMAILS='b@example.com'
+  try { await assert.rejects(load(a), {status:403}) }
+  finally { process.env.BETA_ALLOWED_EMAILS='a@example.com,b@example.com' }
 })

@@ -5,10 +5,11 @@ const loginSeconds = 600
 const loginName = '__Host-ww3login'
 const sessionName = '__Host-ww3session'
 const cookie = (name, value, age) => name + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + age
-const invalid = () => Object.assign(new Error('Please sign in with the owner account.'), { status: 401 })
+const invalid = () => Object.assign(new Error('Please sign in with an invited Google account.'), { status: 401 })
 const unavailable = () => Object.assign(new Error('Sign-in is not configured.'), { status: 503 })
+const setting = name => globalThis.Netlify?.env?.get(name) ?? process.env[name]
 function required(name) {
-  const value = globalThis.Netlify?.env?.get(name) || process.env[name]
+  const value = setting(name)
   if (!value) throw unavailable()
   return value
 }
@@ -18,13 +19,32 @@ export const ownerEmail = () => required('OWNER_EMAIL').trim().toLowerCase()
 const hash = s => createHash('sha256').update(s)
 const random = () => randomBytes(32).toString('base64url')
 const now = () => Math.floor(Date.now() / 1000)
+const normalEmail = value => typeof value === 'string' ? value.trim().toLowerCase() : ''
+const validEmail = value => value.length <= 254 && /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(value) && /^[\x21-\x7e]+$/.test(value)
+const nonce = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(value)
 
-// Deterministic UUIDv8. The session-signing key can rotate without changing storage.
-export function ownerId() {
-  const bytes = hash('wealthwise-owner-v1\0' + ownerEmail()).digest().subarray(0, 16)
+// Deterministic UUIDv8, retaining the original owner's exact storage ID.
+function uuid(namespace, email) {
+  const bytes = hash(namespace + '\0' + email).digest().subarray(0, 16)
   bytes[6] = (bytes[6] & 15) | 128
   bytes[8] = (bytes[8] & 63) | 128
   return bytes.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+}
+export function ownerId() {
+  return uuid('wealthwise-owner-v1', ownerEmail())
+}
+export function userId(email) {
+  const address = normalEmail(email)
+  if (!validEmail(address)) throw invalid()
+  return address === ownerEmail() ? ownerId() : uuid('wealthwise-beta-v1', address)
+}
+
+// No beta guests can sign in unless explicitly configured on the server.
+// Every session is rechecked against the current allowlist, including old cookies.
+export function allowedUsers() {
+  const owner = ownerEmail()
+  const emails = [owner, ...String(setting('BETA_ALLOWED_EMAILS') || '').split(',').map(normalEmail)]
+  return [...new Set(emails.filter(email => validEmail(email)))].map(email => ({ id: userId(email), email }))
 }
 
 function signature(name, value) {
@@ -40,7 +60,7 @@ function issue(name, payload, ttl) {
 function read(req, name) {
   const value = (req.headers.get('cookie') || '').split(';').map(v => v.trim())
     .find(v => v.startsWith(name + '='))?.slice(name.length + 1)
-  if (!value || value.length > 300) throw invalid()
+  if (!value || value.length > 600) throw invalid()
   const pos = value.lastIndexOf('.')
   const text = value.slice(0, pos), supplied = Buffer.from(value.slice(pos + 1))
   const expected = Buffer.from(signature(name, text))
@@ -51,8 +71,16 @@ function read(req, name) {
 }
 
 export function owner(req) {
-  read(req, sessionName)
-  return { id: ownerId(), email: ownerEmail() }
+  const parts = read(req, sessionName)
+  // Legacy sessions were signed for the one owner and contain only a nonce.
+  // They can never resolve to a beta user's identity.
+  if (parts.length === 1 && nonce(parts[0])) return { id: ownerId(), email: ownerEmail() }
+  if (parts.length !== 3 || parts[0] !== 'v2' || !nonce(parts[2]) || !/^[a-zA-Z0-9_-]+$/.test(parts[1])) throw invalid()
+  const email = Buffer.from(parts[1], 'base64url').toString('utf8')
+  if (Buffer.from(email).toString('base64url') !== parts[1]) throw invalid()
+  const identity = allowedUsers().find(user => user.email === email)
+  if (!identity) throw invalid()
+  return identity
 }
 
 function redirect(url, cookies) {
@@ -68,8 +96,12 @@ export function startLogin() {
     scope: 'openid email', access_type: 'online', prompt: 'select_account', include_granted_scopes: 'false',
     state, code_challenge: hash(verifier).digest('base64url'), code_challenge_method: 'S256'
   })
-  return redirect('https://accounts.google.com/o/oauth2/v2/auth?' + query,
-    [issue(loginName, state + '.' + verifier, loginSeconds)])
+  // Account selection starts a fresh sign-in; never fall back to a previous
+  // user's session in this browser if Google rejects the new attempt.
+  return redirect('https://accounts.google.com/o/oauth2/v2/auth?' + query, [
+    issue(loginName, state + '.' + verifier, loginSeconds),
+    cookie(sessionName, '', 0), cookie('__Host-ww3gmail', '', 0)
+  ])
 }
 
 async function google(url, options) {
@@ -94,9 +126,11 @@ export async function finishLogin(req) {
     const user = await google('https://openidconnect.googleapis.com/v1/userinfo', {
       headers: { Authorization: 'Bearer ' + tokens.access_token }
     })
-    if (![true, 'true'].includes(user.email_verified) || !user.email || user.email.toLowerCase() !== ownerEmail())
+    const email = normalEmail(user.email)
+    if (![true, 'true'].includes(user.email_verified) || !allowedUsers().some(allowed => allowed.email === email))
       throw invalid()
-    cookies.push(issue(sessionName, random(), sessionSeconds))
+    cookies.push(issue(sessionName, 'v2.' + Buffer.from(email).toString('base64url') + '.' + random(), sessionSeconds))
+    cookies.push(cookie('__Host-ww3gmail', '', 0))
     return redirect(origin() + '/', cookies)
   } catch {
     // Never reflect a Google code, email, API message or cookie into the URL.

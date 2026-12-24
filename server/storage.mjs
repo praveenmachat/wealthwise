@@ -3,10 +3,16 @@ import { getStore } from '@netlify/blobs'
 import { getContext } from '@netlify/functions'
 import { emptyState } from '../web/ledger.mjs'
 import { supabaseStore } from './supabase-store.mjs'
+import { ownerId, allowedUsers } from './login.mjs'
 
-// One private, single-owner document. The server authorizes the owner before
-// calling these methods. No browser request chooses a store or a storage key.
-const key = 'workspace'
+// Preserve the original owner's legacy workspace, including reporting views.
+// Every invited account gets an independent, initially empty document.
+// The verified session, never a browser-supplied key, selects the workspace.
+function workspaceKey(id) {
+  if (!id) throw error('Please sign in.', 401)
+  if (!allowedUsers().some(user => user.id === id)) throw error('Access denied.', 403)
+  return id === ownerId() ? 'workspace' : 'workspaces/' + id
+}
 const hash = text => createHash('sha256').update(text).digest('hex').slice(0, 32)
 const error = (message, status) => Object.assign(new Error(message), { status })
 const conflict = () => error('Your data changed in another session. Refresh and review before saving.', 409)
@@ -24,6 +30,7 @@ function store() {
 }
 
 async function read(owner) {
+  const key = workspaceKey(owner)
   const blobs = store()
   const entry = await blobs.getWithMetadata(key, { type: 'json' })
   if (entry && (!entry.etag || !entry.data?.owner || !entry.data.workspace)) {
@@ -33,10 +40,9 @@ async function read(owner) {
     owner, workspace: { data: emptyState(), revision: 1 },
     connection: null, pending: null, redeeming: null
   }
-  // Only the one-time callback looks up state without an owner ID.
-  if (owner !== undefined && (!owner || document.owner !== owner)) throw error('Access denied.', 403)
+  if (document.owner !== owner) throw error('Access denied.', 403)
   async function save(next) {
-    if (!next.owner) throw error('Access denied.', 403)
+    if (next.owner !== owner) throw error('Access denied.', 403)
     const condition = entry ? { onlyIfMatch: entry.etag } : { onlyIfNew: true }
     const { modified } = await blobs.setJSON(key, next, condition)
     // Never replay a stale snapshot over a concurrent edit.
@@ -67,10 +73,10 @@ export async function savePending(pending) {
   await save({ ...document, pending, redeeming: null })
 }
 
-export async function consumePending(stateHash) {
-  const { document, save } = await read()
+export async function consumePending(stateHash, userId) {
+  const { document, save } = await read(userId)
   const { pending } = document
-  if (!pending || pending.state_hash !== stateHash || !(Date.parse(pending.expires_at) > Date.now())) return null
+  if (!pending || pending.user_id !== userId || pending.state_hash !== stateHash || !(Date.parse(pending.expires_at) > Date.now())) return null
   const redeeming = { hash: stateHash, expires: pending.expires_at }
   await save({ ...document, pending: null, redeeming })
   return pending
@@ -118,6 +124,7 @@ export async function disconnectConnection(userId) {
 // Each request claims one of a bounded set of single-use tickets. A stale
 // listing can cause competing claims but cannot admit two callers to a slot.
 export async function limit(userId, name, maximum = 20) {
+  workspaceKey(userId)
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 10000) throw error('Invalid rate limit.', 500)
   const blobs = store()
   const prefix = 'limits/' + hash(JSON.stringify([userId, name])) + '/'

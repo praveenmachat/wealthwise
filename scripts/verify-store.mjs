@@ -9,5 +9,8 @@ if(process.env.CONTEXT==='production'){
   if(process.env.WW_STORAGE!=='supabase')throw Error('Set the production storage provider.')
   const store=supabaseStore()
   await store.list({prefix:'limits/00000000000000000000000000000000/'})
-  console.log('Private store reachable.')
+  // Verify that the tenant migration is installed without reading a real user's data.
+  const probe=await store.getWithMetadata('workspaces/00000000-0000-8000-8000-000000000000')
+  if(probe!==null) throw Error('Unexpected beta workspace probe.')
+  console.log('Private store and isolated beta workspace API reachable.')
 }

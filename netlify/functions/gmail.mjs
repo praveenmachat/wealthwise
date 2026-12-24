@@ -1,10 +1,11 @@
-import { safe, identify, body, originCheck, json, error, limit } from '../../server/core.mjs'
+import { safe, identify, body, originCheck, accountCheck, json, error, limit } from '../../server/core.mjs'
 import { begin, configure, disconnect, status, sync } from '../../server/gmail.mjs'
 
 export default safe(async req => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405)
   originCheck(req)
-  const { id } = await identify(req)
+  const { id, email } = await identify(req)
+  accountCheck(req, email)
   const input = await body(req)
   if (input.action === 'status') return json(await status(id))
   await limit(id, 'gmail', 30)

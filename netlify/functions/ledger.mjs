@@ -1,9 +1,10 @@
-import {safe, identify, originCheck, json, error, load, commit, body, ledgerView} from '../../server/core.mjs'
+import {safe, identify, accountCheck, originCheck, json, error, load, commit, body, ledgerView} from '../../server/core.mjs'
 import {fetchQuotes,updateNavValues} from '../../server/nav.mjs'
 import {apply} from '../../web/ledger.mjs'
 
 export default safe(async req => {
   const {id, email} = await identify(req)
+  accountCheck(req,email)
   if (req.method !== 'GET') originCheck(req)
   let row = await load(id)
   if (req.method === 'POST') {
