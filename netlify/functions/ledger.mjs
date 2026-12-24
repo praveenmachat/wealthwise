@@ -23,7 +23,7 @@ export default safe(async req => {
     row = await commit(id, next, revision)
   } else if (req.method !== 'GET') throw error('Method not allowed.', 405)
   const {assets,transactions,reviews,assetCategories=[]} = row.data
-  return json({email, revision:row.revision, data:{assets,transactions,reviews,assetCategories}})
+  return json({email, revision:row.revision, data:{assets,transactions,reviews,...(assetCategories.length?{assetCategories}:{})}})
 })
 export const config = {path:'/api/ledger',method:['GET','POST']}
 

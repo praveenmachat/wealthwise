@@ -133,3 +133,23 @@ test('Gmail connection and deduplication data survive edits without reaching led
   assert.deepEqual((await storage.load(id)).data.processed, ['private-message-key'])
   assert.equal((await storage.getConnection(id)).token, 'private-token')
 })
+
+test('only saved categories are included with owner ledger responses and opt-in is explicit', async t => {
+  const cookie = await setup(t)
+  const category = { id: randomUUID(), name: 'Receivables' }
+  const add = { op: 'assetCategory', item: category }
+  await result(await write('', 1, add), 401)
+  const initial = await result(await read(cookie))
+  assert.equal('assetCategories' in initial.data, false)
+  const created = await write(cookie, initial.revision, add)
+  assert.equal(created.status, 200)
+  const saved = await created.json()
+  assert.deepEqual(saved.data, { ...initial.data, assetCategories: [{ ...category, includeInInvesting: false }] })
+  assert.deepEqual(await (await read(cookie)).json(), saved)
+  const item = { ...category, includeInInvesting: true }
+  const updated = await write(cookie, saved.revision, { op: 'assetCategory', item })
+  assert.equal(updated.status, 200)
+  assert.deepEqual((await updated.json()).data, { ...initial.data, assetCategories: [item] })
+  await result(await write(cookie, saved.revision, add), 409)
+  assert.deepEqual((await (await read(cookie)).json()).data.assetCategories, [item])
+})
