@@ -24,7 +24,7 @@ test('balance snapshots replace current value, retaining transactions and card l
  assert.throws(()=>apply(data,{...action,rows:[...action.rows,...action.rows]}))
 })
 test('new asset is added once',()=>{
- const action={op:'snapshot',rows:[{create:true,id:crypto.randomUUID(),kind:'Deposit',currency:'INR',last4:'0321',value:200,name:'Deposit'}]}
+ const action={op:'snapshot',rows:[{create:true,id:crypto.randomUUID(),kind:'Deposit',currency:'INR',last4:'0321',value:200,name:'Deposit',depositDate:'2026-01-05',interestRate:7}]}
  const saved=apply(emptyState(),action)
  assert.equal(saved.assets.length,1)
  assert.throws(()=>apply(saved,action))

@@ -135,6 +135,8 @@ input[type=date]{min-height:46px;appearance:none}
 textarea{resize:vertical;line-height:1.6}
 .pair{gap:13px;align-items:flex-start}
 .pair>*{flex:1}
+.depositFields{align-items:flex-end}.depositFields>*{min-width:0}
+.grow small.depositDetail{white-space:normal}
 .check{flex-direction:row;align-items:center;gap:11px;cursor:pointer}
 .check input{width:18px;height:18px;accent-color:var(--green);flex:none}
 .danger{color:#a0382b;min-height:38px}

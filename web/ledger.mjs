@@ -171,6 +171,28 @@ function saveCategory(data, item) {
   return {...data, assetCategories:upsert(categories,{id,name,includeInInvesting})}
 }
 
+// Deposits are the built-in type plus custom categories named as one, such as
+// "Fixed deposit" or "NRE FD". Older records may lack either detail.
+export const isDeposit = (data, a) => a?.kind === 'Deposit' || (a?.kind === 'Other' && !!a.categoryId
+  && /\b(?:deposits?|fds?)\b/i.test(data.assetCategories?.find(c=>c.id===a.categoryId)?.name ?? ''))
+function depositFields(data, input, old, kind, categoryId) {
+  const given = key => input[key] === undefined ? old?.[key] : input[key]
+  const depositDate = given('depositDate'), interestRate = given('interestRate')
+  if (!isDeposit(data, {kind, categoryId})) {
+    check(input.depositDate === undefined && input.interestRate === undefined,
+      'Deposit date and interest rate apply only to deposits.')
+    // Renaming a category must not erase details already saved under it.
+    if (old?.kind !== kind || (old.categoryId ?? null) !== (categoryId ?? null)) return {}
+    return { ...(depositDate !== undefined ? {depositDate} : {}), ...(interestRate !== undefined ? {interestRate} : {}) }
+  }
+  check(validDate(depositDate) && depositDate >= '1900-01-01', 'Enter a valid deposit date.')
+  check(depositDate <= dubaiToday(), 'The deposit date cannot be in the future.')
+  check(Number.isFinite(interestRate) && interestRate >= 0 && interestRate <= 100
+    && Math.round(interestRate * 1e4) / 1e4 === interestRate,
+  'Enter an annual interest rate from 0 to 100 with up to four decimal places.')
+  return {depositDate, interestRate}
+}
+
 // Built-in choices by transaction type. The last entry is the default.
 export const transactionGroups = Object.freeze({
   income: Object.freeze(['Salary','Interest','Business','Dividend','Refund','Rental income','Other income']),
@@ -194,7 +216,7 @@ function saveTransactionCategory(data, item) {
 }
 
 function assetRecord(data, input) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId','depositDate','interestRate'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
@@ -206,6 +228,7 @@ function assetRecord(data, input) {
     check(kind==='Other' && uuid(categoryId)===categoryId && data.assetCategories?.some(c=>c.id===categoryId),
       'Select a valid custom asset category.')
   }
+  const deposit = depositFields(data, input, old, kind, categoryId)
   const debitLast4 = kind === 'Bank' ? input.debitLast4 ?? old?.debitLast4 ?? '' : ''
   check(typeof debitLast4 === 'string' && /^(?:\d{4})?$/.test(debitLast4), 'Enter the last four debit card digits or leave them blank.')
   if (old && (old.kind !== kind || old.currency !== code)) {
@@ -237,7 +260,7 @@ function assetRecord(data, input) {
   }
   if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'Keep the tracked SIP fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
-  return { ...(categoryId?{categoryId}:{}), ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {

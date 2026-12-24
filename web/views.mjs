@@ -1,5 +1,5 @@
 import {icon as i} from './icons.mjs'
-import {installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip} from './ledger.mjs'
+import {installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -87,6 +87,11 @@ export function sipDetails(s,a,native=false){
       (p.history||[]).map(h=>`<small>Paid ${esc(h.due)} · confirmed ${esc(h.confirmed)} · ${esc(a.currency)} ${s.mask?'••••':money(h.amount,a.currency)}</small>`).join(''):'')
   }).join('')
 }
+export function depositDetails(s,a){
+  if(!isDeposit(s.data,a))return ''
+  return `<small class="depositDetail">Deposit date · ${a.depositDate?esc(a.depositDate):'Not provided'}</small>`+
+    `<small class="depositDetail">Annual interest rate · ${a.interestRate==null?'Not provided':esc(a.interestRate)+'%'}</small>`
+}
 function displayMoney(s,n){
   if(s.tab==='assets'&&s.currency==='INR'&&!s.exactRupees&&Math.abs(n)>=100000){
     return money(n/100000,'INR')+' lakh'
@@ -155,7 +160,7 @@ export function rows(s,items,asset=false){
     const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
-      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it):''}</span>
+      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
       <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
     </button>`
