@@ -1,6 +1,6 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
-import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails} from './views.mjs'
+import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -166,6 +166,26 @@ function fundPayload(f,suffix=''){
   const type=f['fundType'+suffix]
   return type?{fundType:type,...(type==='sip'?{sipPlan:{amount:Number(f['sipAmount'+suffix]),due:f['sipDue'+suffix]}}:{})}:{}
 }
+// Both the asset form and new screenshot rows ask for the same deposit details.
+function depositInputs(suffix='',a){
+  return `<div class="pair depositFields" hidden>
+    ${input('depositDate'+suffix,'Deposit Date',a?.depositDate,'type="date" min="1900-01-01" max="'+today()+'"')}
+    ${input('interestRate'+suffix,'Annual Interest Rate (%)',a?.interestRate,'type="number" inputmode="decimal" step="0.0001" min="0" max="100" placeholder="e.g. 8.25"')}
+  </div>`
+}
+function depositHint(form,suffix,visible){
+  form.elements['depositDate'+suffix].closest('.depositFields').hidden=!visible
+  for(const key of ['depositDate','interestRate']){
+    const el=form.elements[key+suffix]
+    el.disabled=!visible
+    el.required=visible
+  }
+}
+// An empty rate must stay empty. Number('') would record it as 0%.
+function depositPayload(f,suffix=''){
+  const date=f['depositDate'+suffix],rate=f['interestRate'+suffix]
+  return date===undefined?{}:{depositDate:date,interestRate:rate.trim()?Number(rate):null}
+}
 let lastDay=today()
 setInterval(()=>{if(s.data&&!sheet.open&&!busy&&today()!==lastDay){lastDay=today();draw()}},30000)
 function navInputs(a){
@@ -226,6 +246,8 @@ function assetForm(a){
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
     <div class="pair">${select('kind','Type',typeOptions(kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k])),a?.categoryId?'custom:'+a.categoryId:isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
+    ${depositInputs('',a)}
+    ${isDeposit(s.data,a)?`<div id="depositSaved">${depositDetails(s,a)}${a.depositDate&&a.interestRate!=null?'':'<small>Complete the missing details to save changes to this deposit.</small>'}</div>`:''}
     ${a?.sips?.length?'':fundInputs('',a?.fundType||'')}
     ${navInputs(a)}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
@@ -236,9 +258,9 @@ function assetForm(a){
     ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
-    const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,...base}=f
+    const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,depositDate,interestRate,...base}=f
     const isSIP=f.kind==='SIP'
-    const item={...base,...typeFields(f.kind),...fundPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
+    const item={...base,...typeFields(f.kind),...fundPayload(f),...depositPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
     await save({op:'asset',item})
   })
   assetHint()
@@ -253,6 +275,9 @@ function assetHint(){
     fundHint(form,'',isSIP||kind==='Fund')
     el.fundType.parentElement.hidden=true
   }
+  const deposit=isDeposit(s.data,typeFields(kind))
+  depositHint(form,'',deposit)
+  if($('#depositSaved'))$('#depositSaved').hidden=!deposit
   const tracked=isSIP&&el.currency.value==='INR'
   $('#navFields').hidden=!tracked
   for(const key of ['navQuery','schemeCode','units'])el[key].disabled=!tracked
@@ -408,6 +433,7 @@ function reviewAssets(text){
       ${input('digits'+j,'Last 4 digits (optional)',d.last4,'maxlength="4" pattern="[0-9]{4}" inputmode="numeric"')}
       ${input('amount'+j,'Current value or amount owed',d.value??'',amount)}
       ${fundInputs(j)}
+      ${depositInputs(j)}
       ${d.note?`<small>${esc(d.note)}</small>`:''}</fieldset>`
   }).join('')
   modal('Review assets',`<form id="snapshots"><small>Check the account and value. Updates adjust today’s balance without adding income or expenses.</small>${fields}${btn('Save assets')}</form>`,async values=>{
@@ -417,7 +443,7 @@ function reviewAssets(text){
       if(key==='skip')return
       const old=s.data.assets.find(a=>a.id===key)
       const value=Number(values['amount'+j])
-      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,...typeFields(values['kind'+j]),currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value,...fundPayload(values,j)})
+      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,...typeFields(values['kind'+j]),currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value,...fundPayload(values,j),...depositPayload(values,j)})
     })
     await save({op:'snapshot',rows})
   })
@@ -438,6 +464,7 @@ function reviewAssets(text){
       els['amount'+j].disabled=target.value==='skip'
       els['amount'+j].min=a&&['Bank','Cash','Credit card'].includes(a.kind)?'-9999999999999':'0'
       fundHint($('#snapshots'),j,target.value==='new'&&els['kind'+j].value==='Fund')
+      depositHint($('#snapshots'),j,target.value==='new'&&isDeposit(s.data,typeFields(els['kind'+j].value)))
       if(a&&a.currency!==d.currency)prior.textContent+=' Different currency detected. Verify the amount.'
     }
     target.onchange=refresh

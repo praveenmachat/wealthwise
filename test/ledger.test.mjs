@@ -9,7 +9,7 @@ const tx = (overrides = {}) => ({ id: randomUUID(), title: 'Market', type: 'expe
   category: 'Groceries', currency: 'AED', date: '2026-12-16', assetId: null, source: 'manual', ...overrides })
 const addAsset = (state, item) => apply(state, { op: 'asset', item })
 test('deposit remarks persist through balance edits and can be cleared',()=>{
-  const a=asset({kind:'Deposit'})
+  const a=asset({kind:'Deposit',depositDate:'2026-01-05',interestRate:8.25})
   const initial=addAsset(emptyState(),{...a,remarks:'Family account'})
   const edited=addAsset(initial,{...a,value:200})
   assert.equal(edited.assets[0].remarks,'Family account')
