@@ -153,3 +153,28 @@ test('only saved categories are included with owner ledger responses and opt-in 
   await result(await write(cookie, saved.revision, add), 409)
   assert.deepEqual((await (await read(cookie)).json()).data.assetCategories, [item])
 })
+
+test('transaction categories persist for the owner only and survive transactions and NAV refreshes', async t => {
+  const cookie = await setup(t)
+  const { default: nav } = await import('../netlify/functions/nav.mjs')
+  const category = { id: randomUUID(), name: 'Pet care', type: 'expense' }
+  const add = { op: 'transactionCategory', item: category }
+  await result(await write('', 1, add), 401)
+  await result(await write(cookie, 1, add, 'https://other.example'), 403)
+  assert.equal(store.snapshots.size, 0)
+  const saved = await (await write(cookie, 1, add)).json()
+  assert.deepEqual(saved.data.transactionCategories, [category])
+  const again = name => ({ ...add, item: { ...category, id: randomUUID(), name } })
+  await result(await write(cookie, saved.revision, again(' PET care ')), 400)
+  await result(await write(cookie, saved.revision, again('  ')), 400)
+  await result(await write(cookie, 1, again('Gifts')), 409)
+  const item = { ...purchase, assetId: null, category: 'Pet care' }
+  const spent = await (await write(cookie, saved.revision, { op: 'transaction', item })).json()
+  assert.deepEqual(spent.data.transactions, [item])
+  assert.deepEqual(spent.data.transactionCategories, [category])
+  assert.deepEqual(await (await read(cookie)).json(), spent)
+  const refreshed = await nav(new Request(origin + '/api/nav', { method: 'POST',
+    headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' }, body: '{}' }))
+  assert.equal(refreshed.status, 200)
+  assert.deepEqual((await refreshed.json()).data, spent.data)
+})

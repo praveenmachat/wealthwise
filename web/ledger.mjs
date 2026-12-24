@@ -171,6 +171,28 @@ function saveCategory(data, item) {
   return {...data, assetCategories:upsert(categories,{id,name,includeInInvesting})}
 }
 
+// Built-in choices by transaction type. The last entry is the default.
+export const transactionGroups = Object.freeze({
+  income: Object.freeze(['Salary','Interest','Business','Dividend','Refund','Rental income','Other income']),
+  expense: Object.freeze(['Groceries','Dining','Transport','Bills','Housing','Shopping','Health','Travel','Education','Insurance','Other expense'])
+})
+export const categoriesFor = (data, type) => [...(transactionGroups[type] ?? []),
+  ...(data.transactionCategories ?? []).filter(c=>c.type===type).map(c=>c.name)]
+export const findCategory = (data, type, name) => categoriesFor(data,type).find(c=>categoryKey(c)===categoryKey(name))
+// Transactions store the category name, so saved names are add-only: renaming
+// one here would silently detach it from earlier entries.
+function saveTransactionCategory(data, item) {
+  fields(item, ['id','name','type'])
+  const id = uuid(item.id), categories = data.transactionCategories ?? []
+  check(['income','expense'].includes(item.type), 'Choose income or expense before adding a category.')
+  check(typeof item.name === 'string' && item.name.trim(), 'Enter a category name.')
+  const name = label(item.name,'category name',48).replace(/\s+/g,' ')
+  const existing = findCategory(data,item.type,name)
+  check(!existing, '"' + existing + '" already exists. Choose it from the list or enter a different name.')
+  check(!categories.some(c=>c.id===id), 'This category was already saved.')
+  return {...data, transactionCategories:[...categories,{id,name,type:item.type}]}
+}
+
 function assetRecord(data, input) {
   fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
@@ -254,6 +276,10 @@ export function apply(data, action) {
   if(action?.op==='assetCategory'){
     fields(action,['op','item'])
     return saveCategory(data,action.item)
+  }
+  if(action?.op==='transactionCategory'){
+    fields(action,['op','item'])
+    return saveTransactionCategory(data,action.item)
   }
   if(action?.op==='sipSetup'||action?.op==='sip'){
     fields(action,action.op==='sipSetup'?['op','id','plan','settings']:['op','id','plan','due','value','units'])

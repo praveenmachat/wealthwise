@@ -1,4 +1,4 @@
-import {safe,identify,json,error,limit,load,commit,originCheck} from '../../server/core.mjs'
+import {safe,identify,json,error,limit,load,commit,originCheck,ledgerView} from '../../server/core.mjs'
 import {fetchQuotes,findSchemes,updateNavValues} from '../../server/nav.mjs'
 export default safe(async req=>{
   const {id,email}=await identify(req)
@@ -16,7 +16,6 @@ export default safe(async req=>{
     const data=updateNavValues(row.data,await fetchQuotes())
     if(data!==row.data)row=await commit(id,data,row.revision)
   }
-  const {assets,transactions,reviews,assetCategories=[]}=row.data
-  return json({email,revision:row.revision,data:{assets,transactions,reviews,...(assetCategories.length?{assetCategories}:{})}})
+  return json({email,revision:row.revision,data:ledgerView(row.data)})
 })
 export const config={path:'/api/nav',method:['GET','POST']}
