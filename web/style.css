@@ -96,7 +96,7 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .ring div{display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:50%;height:100%;background:white}
 .ring b{font-size:26px}
 .legend{flex:1;min-width:0;font-size:14px}
-.legend div{display:flex;align-items:center;gap:7px;margin:10px 0}
+.legend div{overflow-wrap:anywhere;display:flex;align-items:center;gap:7px;margin:10px 0}
 .legend b{margin-left:auto}
 .legend .textbtn{margin-top:10px}
 footer{flex-wrap:wrap;justify-content:center;text-align:center;margin:21px 0 32px;justify-content:center;color:var(--muted);font-size:12px;gap:8px}

@@ -100,7 +100,7 @@ async function save(action){
     s.q='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -195,10 +195,36 @@ async function navSearch(){
     if(quote){form.elements.schemeCode.value=quote.code;preview.textContent=quote.name+' · '+quote.isin+' · NAV ₹'+quote.nav+' · '+quote.date}
   }
 }
+function categoryList(){
+  const items=s.data.assetCategories||[]
+  modal('Asset categories',`<div class="stack">
+    <small>Choose a custom category under Type when you add or edit an asset. Built-in types stay available.</small>
+    ${btn('Add category','categoryEdit')}
+    ${items.map(c=>{
+      const count=s.data.assets.filter(a=>a.categoryId===c.id).length
+      return `<button class="row" data-act="categoryEdit" data-id="${esc(c.id)}">
+        <span class="grow"><b>${esc(c.name)}</b><small>${count} ${count===1?'asset':'assets'} · ${c.includeInInvesting?'Included in Investing':'WealthWise only'}</small></span>
+        ${icon('right',16)}</button>`
+    }).join('')}
+    </div>`)
+}
+function categoryForm(key){
+  const c=s.data.assetCategories?.find(item=>item.id===key)
+  if(key&&!c)throw Error('Refresh and select a category.')
+  modal(c?'Edit category':'Add category',`<form>
+    ${input('name','Category name',c?.name,'required maxlength="48" placeholder="e.g. Money lent"')}
+    <label class="check"><input type="checkbox" name="includeInInvesting" ${c?.includeInInvesting?'checked':''}>Include in Investing reports</label>
+    <small>This applies to all current and future assets in this category. Leave it off to keep them in WealthWise only.</small>
+    ${btn('Save category')}${btn('Back to categories','categories','textbtn')}
+  </form>`,async f=>save({op:'assetCategory',item:{id:c?.id||id(),name:f.name,includeInInvesting:f.includeInInvesting==='on'}}))
+}
+const typeOptions=base=>[...base,...(s.data.assetCategories||[]).map(c=>['custom:'+c.id,c.name])]
+const typeFields=kind=>kind.startsWith('custom:')?{kind:'Other',categoryId:kind.slice(7)}
+  :kind==='Other'?{kind,categoryId:null}:{kind:kind==='SIP'?'Fund':kind}
 function assetForm(a){
   modal(a?'Edit asset':'Add asset',`<form id="assetForm">
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
-    <div class="pair">${select('kind','Type',kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k]),isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
+    <div class="pair">${select('kind','Type',typeOptions(kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k])),a?.categoryId?'custom:'+a.categoryId:isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${a?.sips?.length?'':fundInputs('',a?.fundType||'')}
     ${navInputs(a)}
@@ -212,7 +238,7 @@ function assetForm(a){
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
     const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,...base}=f
     const isSIP=f.kind==='SIP'
-    const item={...base,kind:isSIP?'Fund':f.kind,...fundPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
+    const item={...base,...typeFields(f.kind),...fundPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
     await save({op:'asset',item})
   })
   assetHint()
@@ -312,7 +338,7 @@ function reviewAssets(text){
     return `<fieldset class="scanrow"><legend>Asset ${j+1}</legend>
       ${select('target'+j,'Save as',choices,match||(canAdd?'new':''))}
       <small class="prior"></small>
-      <div class="pair">${select('kind'+j,'Type',kinds,d.kind)}${select('code'+j,'Currency',currencies,d.currency)}</div>
+      <div class="pair">${select('kind'+j,'Type',typeOptions(kinds),d.kind)}${select('code'+j,'Currency',currencies,d.currency)}</div>
       ${input('name'+j,'Name',d.name,'maxlength="120"')}
       ${input('digits'+j,'Last 4 digits (optional)',d.last4,'maxlength="4" pattern="[0-9]{4}" inputmode="numeric"')}
       ${input('amount'+j,'Current value or amount owed',d.value??'',amount)}
@@ -326,7 +352,7 @@ function reviewAssets(text){
       if(key==='skip')return
       const old=s.data.assets.find(a=>a.id===key)
       const value=Number(values['amount'+j])
-      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,kind:values['kind'+j],currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value,...fundPayload(values,j)})
+      rows.push(old?{id:key,value,kind:old.kind,currency:old.currency}:{id:id(),create:true,...typeFields(values['kind'+j]),currency:values['code'+j],last4:values['digits'+j],name:values['name'+j],value,...fundPayload(values,j)})
     })
     await save({op:'snapshot',rows})
   })
@@ -414,6 +440,8 @@ async function click(b){
     }
     case 'sip':sipForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
     case 'sipSetup':sipSetupForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
+    case 'categories':categoryList();break
+    case 'categoryEdit':categoryForm(key);break
     case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
       if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})

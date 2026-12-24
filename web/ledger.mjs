@@ -154,14 +154,36 @@ function sipSettings(input,prior){
   const day=originalDay&&monthlyDate(input.due,originalDay,0)===input.due?originalDay:Number(input.due.slice(-2))
   return {...(prior||{status:'Active',start:input.due,history:[]}),amount:input.amount,due:input.due,day}
 }
+// Custom types use the ordinary positive-value asset rules. Only their stable
+// IDs are attached to assets, so changing a name never rewrites the holdings.
+const categoryKey = s => s.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()
+const reserved = new Set([...kinds,'Bank accounts','Deposits','Properties','Loans','Credit cards','Cars',
+  'Other assets','SIP','SIP Fund','SIP Funds','Lump Sum Fund','Lump Sum Funds','Mutual funds','Shares'].map(categoryKey))
+function saveCategory(data, item) {
+  fields(item, ['id','name','includeInInvesting'])
+  const id = uuid(item.id), name = label(item.name,'category name',48).replace(/\s+/g,' ')
+  const categories = data.assetCategories ?? [], key = categoryKey(name)
+  check(!reserved.has(key) && !categories.some(c=>c.id!==id && categoryKey(c.name)===key),
+    'That category already exists. Choose a different name.')
+  const includeInInvesting = item.includeInInvesting === undefined
+    ? categories.find(c=>c.id===id)?.includeInInvesting ?? false : item.includeInInvesting
+  check(typeof includeInInvesting === 'boolean','Choose whether to include this category in Investing.')
+  return {...data, assetCategories:upsert(categories,{id,name,includeInInvesting})}
+}
+
 function assetRecord(data, input) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
   const last4 = input.last4 ?? ''
   check(typeof last4 === 'string' && /^(?:\d{4})?$/.test(last4), 'Enter the last four digits or leave them blank.')
   const old = data.assets.find(a => a.id === id)
+  const categoryId = input.categoryId === undefined && kind === 'Other' ? old?.categoryId : input.categoryId
+  if (categoryId != null) {
+    check(kind==='Other' && uuid(categoryId)===categoryId && data.assetCategories?.some(c=>c.id===categoryId),
+      'Select a valid custom asset category.')
+  }
   const debitLast4 = kind === 'Bank' ? input.debitLast4 ?? old?.debitLast4 ?? '' : ''
   check(typeof debitLast4 === 'string' && /^(?:\d{4})?$/.test(debitLast4), 'Enter the last four debit card digits or leave them blank.')
   if (old && (old.kind !== kind || old.currency !== code)) {
@@ -193,7 +215,7 @@ function assetRecord(data, input) {
   }
   if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'Keep the tracked SIP fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
-  return { ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(categoryId?{categoryId}:{}), ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -229,6 +251,10 @@ export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 export function apply(data, action) {
+  if(action?.op==='assetCategory'){
+    fields(action,['op','item'])
+    return saveCategory(data,action.item)
+  }
   if(action?.op==='sipSetup'||action?.op==='sip'){
     fields(action,action.op==='sipSetup'?['op','id','plan','settings']:['op','id','plan','due','value','units'])
     const fund=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Fund')

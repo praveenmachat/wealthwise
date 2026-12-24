@@ -93,21 +93,24 @@ function displayMoney(s,n){
   }
   return money(n,s.currency)
 }
-const groupKind=a=>isSip(a)?'SIP Funds':a.kind==='Fund'?'Lump Sum Funds':a.kind
+function groupKind(s,a){
+  if(a.kind==='Other' && a.categoryId)return s.data.assetCategories?.find(c=>c.id===a.categoryId)?.name||'Other'
+  return isSip(a)?'SIP Funds':a.kind==='Fund'?'Lump Sum Funds':a.kind
+}
 function assetRows(s,assets){
   if(!assets.length)return rows(s,assets,true)
   const groups=new Map()
   for(const a of assets){
-    const kind=groupKind(a)
+    const kind=groupKind(s,a)
     if(!groups.has(kind))groups.set(kind,[])
     groups.get(kind).push(a)
   }
-  const labels={Bank:'Bank accounts',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
+  const labels={__proto__:null,Bank:'Bank accounts',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
   return [...groups].map(([kind,items])=>{
     if(kind==='Stocks')return shareGroup(s,items)
     const debt=['Loan','Credit card'].includes(kind)
     const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
-    const symbol=({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
+    const symbol=({__proto__:null,Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
     return `<details class="assetGroup" data-kind="${esc(kind)}"><summary class="row">
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
       <span class="grow"><b>${esc(labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
@@ -149,7 +152,7 @@ export function rows(s,items,asset=false){
     const incoming=it.type==='income'
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
-    const sub=asset?groupKind(it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
+    const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
     return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it):''}</span>
@@ -174,16 +177,16 @@ function allocation(s,assets,fmt){
   const groups=new Map()
   for(const a of assets){
     const v=convert(s,balance(s.data,a),a.currency)*(['Loan','Credit card'].includes(a.kind)?-1:1)
-    if(v>0){const kind=groupKind(a);groups.set(kind,(groups.get(kind)||0)+v)}
+    if(v>0){const kind=groupKind(s,a);groups.set(kind,(groups.get(kind)||0)+v)}
   }
   const colors=['#157864','#ebb06c','#a294df','#6eb0d2','#abc567','#ee8c7e','#5b8099','#90785f','#7da589','#caa9bc','#9b8475','#3f8c9a','#8cab7e','#d49c93']
   const total=[...groups.values()].reduce((a,b)=>a+b,0)
   let cursor=0
   const list=[...groups.entries()].sort((a,b)=>b[1]-a[1])
-  const grad=list.map(([,v],j)=>{const start=cursor;cursor+=v/total*100;return colors[j]+' '+start+'% '+cursor+'%'}).join(',')
+  const grad=list.map(([,v],j)=>{const start=cursor;cursor+=v/total*100;return colors[j%colors.length]+' '+start+'% '+cursor+'%'}).join(',')
   return `<section class="card allocation"><div class="line"><h2>Asset mix</h2>${tool('asset','Add asset','plus')}</div><div class="mix">
     <div class="ring" style="background:${grad&&!s.mask?'conic-gradient('+grad+')':'#e9eeeb'}"><div><b>${assets.length}</b><small>${assets.length===1?'Asset':'Assets'}</small></div></div>
-    <div class="legend">${list.length?list.map(([name,v],j)=>`<div title="${fmt(v)}"><span class="dot" style="background:${colors[j]}"></span>${esc(name)}<b>${s.mask?'••':(v/total*100).toFixed(1)+'%'}</b></div>`).join(''):`<p>Add a bank account, deposit or investment to see your mix.</p><button class="textbtn" data-act="asset">Add asset ${i('right',16)}</button>`}</div>
+    <div class="legend">${list.length?list.map(([name,v],j)=>`<div title="${fmt(v)}"><span class="dot" style="background:${colors[j%colors.length]}"></span>${esc(name)}<b>${s.mask?'••':(v/total*100).toFixed(1)+'%'}</b></div>`).join(''):`<p>Add a bank account, deposit or investment to see your mix.</p><button class="textbtn" data-act="asset">Add asset ${i('right',16)}</button>`}</div>
     </div></section>`
 }
 function imports(s){
@@ -228,7 +231,7 @@ export function screen(s){
     ${asset?'':imports(s)}
     ${home?`<div class="grid lower"><section class="card"><div class="line"><h2>Recent transactions</h2><button data-tab="flow" class="textbtn">View all ${i('right',16)}</button></div>
     ${rows(s,transactions(s).slice(0,5))}</section>${allocation(s,assets,fmt)}</div>`:
-    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
+    asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
       <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses']],s.filter)}</select></div>
       <div id="results">${rows(s,filtered(s))}</div></section>`}

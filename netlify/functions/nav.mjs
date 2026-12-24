@@ -16,7 +16,7 @@ export default safe(async req=>{
     const data=updateNavValues(row.data,await fetchQuotes())
     if(data!==row.data)row=await commit(id,data,row.revision)
   }
-  const {assets,transactions,reviews}=row.data
-  return json({email,revision:row.revision,data:{assets,transactions,reviews}})
+  const {assets,transactions,reviews,assetCategories=[]}=row.data
+  return json({email,revision:row.revision,data:{assets,transactions,reviews,assetCategories}})
 })
 export const config={path:'/api/nav',method:['GET','POST']}
