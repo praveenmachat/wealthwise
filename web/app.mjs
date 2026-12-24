@@ -1,5 +1,5 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip} from './ledger.mjs'
+import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
@@ -267,8 +267,64 @@ function assetHint(){
   el.value.min=link&&Number(el.value.defaultValue)<0?el.value.defaultValue:'0'
   $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':tracked?'The fund value is calculated automatically using the selected scheme NAV.':'Enter a positive amount. You can edit the value as it changes.'
 }
-const groups={income:['Salary','Interest','Business','Dividend','Refund','Rental income','Other income'],
-  expense:['Groceries','Dining','Transport','Bills','Housing','Shopping','Health','Travel','Education','Insurance','Other expense']}
+// An imported or older entry can carry a category outside the list. Offer it so
+// that editing the entry never changes the category by accident.
+function categoryOptions(type,selected){
+  const list=categoriesFor(s.data,type)
+  const value=selected||transactionGroups[type].at(-1)
+  return options(list.includes(value)?list:[...list,value],value)+'<option value="" data-new>+ Add New Category</option>'
+}
+const addingCategory=form=>!!form.elements.category.selectedOptions[0]?.hasAttribute('data-new')
+function categoryError(message=''){
+  const box=$('#newCategoryError'),field=$('#newCategoryName')
+  box.textContent=message;box.hidden=!message
+  field.setAttribute('aria-invalid',String(!!message))
+  if(message){field.focus();$('#newCategory').scrollIntoView({block:'nearest'})}
+}
+// The panel sits inside the open transaction form, so nothing else is redrawn.
+function categoryPanel(form,open){
+  $('#newCategory').hidden=!open
+  $('#newCategoryLabel').textContent='New '+(form.elements.type.value||'transaction')+' category'
+  categoryError()
+  if(open){$('#newCategoryName').focus({preventScroll:true});$('#newCategory').scrollIntoView({block:'nearest'})}
+  else $('#newCategoryName').value=''
+}
+function chooseCategory(form,value){
+  form.elements.category.innerHTML=categoryOptions(form.elements.type.value||'expense',value)
+  form.dataset.category=form.elements.category.value
+  categoryPanel(form,false)
+  form.elements.category.focus({preventScroll:true})
+}
+async function addCategory(){
+  const form=$('#entryForm')
+  if(!form)return
+  const name=$('#newCategoryName').value,type=form.elements.type.value
+  const locked=[form.elements.type,form.elements.category,$('#newCategoryName')]
+  const send=async()=>{
+    const action={op:'transactionCategory',item:{id:id(),name,type}}
+    apply(s.data,action)
+    Object.assign(s,await api('ledger',{revision:s.revision,action}))
+  }
+  try{
+    for(const el of locked)el.disabled=true
+    try{await send()}catch(e){
+      if(e.status!==409)throw e
+      // Another session saved first. Pick up its data and retry, unless it
+      // changed the entry being edited: the later save must not overwrite that.
+      const latest=await api('ledger'),{list,record}=form.dataset
+      const entry=data=>JSON.stringify(data[list]?.find(x=>x.id===record))
+      if(record&&entry(latest.data)!==entry(s.data))throw new Error('This transaction changed in another session. Close it and refresh before editing.')
+      Object.assign(s,latest);draw()
+      if(!findCategory(s.data,type,name))await send()
+    }
+    for(const el of locked)el.disabled=false
+    if(form.isConnected)chooseCategory(form,findCategory(s.data,type,name))
+  }catch(e){
+    if(e.status===401||!form.isConnected)throw e
+    for(const el of locked)el.disabled=false
+    categoryError(e.message)
+  }
+}
 const accounts=code=>[['','No account · Cash flow only'],...s.data.assets.filter(a=>a.currency===code&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+(a.last4?' · '+a.last4:'')])]
 function entryForm(t={},review=false){
   const editing=t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
@@ -280,17 +336,24 @@ function entryForm(t={},review=false){
   const itemType=t.type||(!t.source?'expense':'')
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
-    <form id="entryForm">
+    <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
       ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),['expense','Expense'],['income','Income']],itemType)}
       <div class="pair">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
       ${input('title','Description',t.title??'','required maxlength="120" placeholder="Merchant or source"')}
-      <div class="pair">${select('category','Category',groups[kind],t.category||groups[kind].at(-1))}${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
+      <div class="pair"><label>Category<select name="category">${categoryOptions(kind,t.category)}</select></label>${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
+      <div id="newCategory" role="group" aria-labelledby="newCategoryLabel" hidden>
+        <label for="newCategoryName" id="newCategoryLabel">New category</label>
+        <input id="newCategoryName" maxlength="48" autocomplete="off" enterkeyhint="done" placeholder="e.g. Pet care" aria-describedby="newCategoryError">
+        <small id="newCategoryError" role="alert" hidden></small>
+        <div class="pair">${btn('Add category','addCategory','secondary')}${btn('Cancel','cancelCategory','textbtn')}</div>
+      </div>
       ${select('assetId','Account',accounts(code),account)}
       <small>Only linked transactions change your account balance.</small>
       <div class="warn" id="confirm" hidden></div>
       ${btn('Save transaction')}
       ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):''}
     </form>`,async f=>{
+      if(addingCategory($('#entryForm')))return categoryError('Add this category or cancel before saving the transaction.')
       const item={id:key,title:f.title,category:f.category,type:f.type,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
       const reportedBalance=code===item.currency?t.balance??null:null
       const warnings=warningsFor(s.data,item,reportedBalance)
@@ -301,7 +364,9 @@ function entryForm(t={},review=false){
       }
       await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance})
     })
-  $('#entryForm').elements.type.required=true
+  const form=$('#entryForm')
+  form.elements.type.required=true
+  form.dataset.category=form.elements.category.value
 }
 function parseText(value,source){
   const draft=parseAlert(value,{source,today:today(),currency:s.currency})
@@ -442,6 +507,8 @@ async function click(b){
     case 'sipSetup':sipSetupForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
     case 'categories':categoryList();break
     case 'categoryEdit':categoryForm(key);break
+    case 'addCategory':await addCategory();break
+    case 'cancelCategory':chooseCategory($('#entryForm'),$('#entryForm').dataset.category);break
     case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
       if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
@@ -477,8 +544,14 @@ sheet.addEventListener('submit',e=>{
   const fields=Object.fromEntries(new FormData(e.target))
   run(()=>formSubmit(fields))
 })
+// Enter in the new-category field adds the category, never the transaction.
+sheet.addEventListener('keydown',e=>{
+  if(e.target.id!=='newCategoryName'||e.key!=='Enter'||e.isComposing)return
+  e.preventDefault();run(addCategory)
+})
 document.addEventListener('input',e=>{
   const el=e.target
+  if(el.id==='newCategoryName')return categoryError()
   if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
   if(el.form?.id==='entryForm'&&el.name!=='confirm'){
     $('#confirm').replaceChildren();$('#confirm').hidden=true
@@ -496,7 +569,17 @@ document.addEventListener('change',e=>{
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
     if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')
-    if(el.name==='type'&&groups[el.value])fields.category.innerHTML=options(groups[el.value],groups[el.value].at(-1))
+    if(el.name==='type'&&transactionGroups[el.value]){
+      const adding=addingCategory(el.form)
+      fields.category.innerHTML=categoryOptions(el.value)
+      el.form.dataset.category=fields.category.value
+      // Keep a half-typed name when the type is corrected first.
+      if(adding){fields.category.selectedIndex=fields.category.options.length-1;categoryPanel(el.form,true)}
+    }
+    if(el.name==='category'){
+      if(addingCategory(el.form))categoryPanel(el.form,true)
+      else{el.form.dataset.category=el.value;categoryPanel(el.form,false)}
+    }
   }
 })
 document.addEventListener('paste',e=>{

@@ -1,4 +1,4 @@
-import {safe, identify, originCheck, json, error, load, commit, body} from '../../server/core.mjs'
+import {safe, identify, originCheck, json, error, load, commit, body, ledgerView} from '../../server/core.mjs'
 import {fetchQuotes,updateNavValues} from '../../server/nav.mjs'
 import {apply} from '../../web/ledger.mjs'
 
@@ -22,8 +22,7 @@ export default safe(async req => {
     }
     row = await commit(id, next, revision)
   } else if (req.method !== 'GET') throw error('Method not allowed.', 405)
-  const {assets,transactions,reviews,assetCategories=[]} = row.data
-  return json({email, revision:row.revision, data:{assets,transactions,reviews,...(assetCategories.length?{assetCategories}:{})}})
+  return json({email, revision:row.revision, data:ledgerView(row.data)})
 })
 export const config = {path:'/api/ledger',method:['GET','POST']}
 
