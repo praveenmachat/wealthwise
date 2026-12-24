@@ -40,7 +40,7 @@ async function setup(t) {
   const done = await callback(new Request(origin + '/api/gmail/callback?code=demo&state=' + state, {
     headers: { Cookie: start.headers.get('set-cookie').split(';')[0] }
   }))
-  const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww3session='))
+  const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww4session='))
   assert.ok(session)
   t.after(() => assert.equal(fetch.mock.callCount(), 2))
   return session.split(';')[0]
@@ -199,7 +199,7 @@ test('invited accounts get independent blank ledgers and stale account mutations
     const done=await callback(new Request(origin+'/api/gmail/callback?code=demo&state='+state,{
       headers:{Cookie:start.headers.get('set-cookie').split(';')[0]}
     }))
-    return done.headers.getSetCookie().find(c=>c.startsWith('__Host-ww3session='))?.split(';')[0]
+    return done.headers.getSetCookie().find(c=>c.startsWith('__Host-ww4session='))?.split(';')[0]
   }
   const main=await signIn(email), a=await signIn(betaA), b=await signIn(betaB)
   for(const c of [main,a,b])assert.ok(c)

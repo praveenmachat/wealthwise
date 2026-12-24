@@ -262,7 +262,7 @@ test('Gmail browser callback binds the OAuth state to the active invited login',
       headers: { Cookie: start.headers.get('set-cookie').split(';')[0] }
     }))
     assert.equal(done.headers.get('location'), origin + '/')
-    const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww3session='))
+    const session = done.headers.getSetCookie().find(c => c.startsWith('__Host-ww4session='))
     assert.ok(session)
     return session.split(';')[0]
   }

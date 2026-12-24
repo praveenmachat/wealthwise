@@ -3,7 +3,10 @@ import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from '
 const sessionSeconds = 30 * 86400
 const loginSeconds = 600
 const loginName = '__Host-ww3login'
-const sessionName = '__Host-ww3session'
+// Use a different cookie name/signing key for multi-user sessions. Prior
+// immutable deployments accepted every valid ww3session as the owner.
+const sessionName = '__Host-ww4session'
+const legacySessionName = '__Host-ww3session'
 const cookie = (name, value, age) => name + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + age
 const invalid = () => Object.assign(new Error('Please sign in with an invited Google account.'), { status: 401 })
 const unavailable = () => Object.assign(new Error('Sign-in is not configured.'), { status: 503 })
@@ -57,10 +60,14 @@ function issue(name, payload, ttl) {
   const text = (now() + ttl) + '.' + payload
   return cookie(name, text + '.' + signature(name, text), ttl)
 }
+function cookieValues(req, name) {
+  return (req.headers.get('cookie') || '').split(';').map(v => v.trim())
+    .filter(v => v.startsWith(name + '=')).map(v => v.slice(name.length + 1))
+}
 function read(req, name) {
-  const value = (req.headers.get('cookie') || '').split(';').map(v => v.trim())
-    .find(v => v.startsWith(name + '='))?.slice(name.length + 1)
-  if (!value || value.length > 600) throw invalid()
+  const values = cookieValues(req, name)
+  const value = values[0]
+  if (values.length !== 1 || !value || value.length > 600) throw invalid()
   const pos = value.lastIndexOf('.')
   const text = value.slice(0, pos), supplied = Buffer.from(value.slice(pos + 1))
   const expected = Buffer.from(signature(name, text))
@@ -71,10 +78,14 @@ function read(req, name) {
 }
 
 export function owner(req) {
+  // Never fall back to a legacy owner cookie if a newer cookie exists but is
+  // invalid, expired or revoked. Legacy cookies can only contain a nonce.
+  if (!cookieValues(req, sessionName).length) {
+    const parts = read(req, legacySessionName)
+    if (parts.length !== 1 || !nonce(parts[0])) throw invalid()
+    return { id: ownerId(), email: ownerEmail() }
+  }
   const parts = read(req, sessionName)
-  // Legacy sessions were signed for the one owner and contain only a nonce.
-  // They can never resolve to a beta user's identity.
-  if (parts.length === 1 && nonce(parts[0])) return { id: ownerId(), email: ownerEmail() }
   if (parts.length !== 3 || parts[0] !== 'v2' || !nonce(parts[2]) || !/^[a-zA-Z0-9_-]+$/.test(parts[1])) throw invalid()
   const email = Buffer.from(parts[1], 'base64url').toString('utf8')
   if (Buffer.from(email).toString('base64url') !== parts[1]) throw invalid()
@@ -100,7 +111,7 @@ export function startLogin() {
   // user's session in this browser if Google rejects the new attempt.
   return redirect('https://accounts.google.com/o/oauth2/v2/auth?' + query, [
     issue(loginName, state + '.' + verifier, loginSeconds),
-    cookie(sessionName, '', 0), cookie('__Host-ww3gmail', '', 0)
+    cookie(sessionName, '', 0), cookie(legacySessionName, '', 0), cookie('__Host-ww3gmail', '', 0)
   ])
 }
 
@@ -130,7 +141,7 @@ export async function finishLogin(req) {
     if (![true, 'true'].includes(user.email_verified) || !allowedUsers().some(allowed => allowed.email === email))
       throw invalid()
     cookies.push(issue(sessionName, 'v2.' + Buffer.from(email).toString('base64url') + '.' + random(), sessionSeconds))
-    cookies.push(cookie('__Host-ww3gmail', '', 0))
+    cookies.push(cookie(legacySessionName, '', 0), cookie('__Host-ww3gmail', '', 0))
     return redirect(origin() + '/', cookies)
   } catch {
     // Never reflect a Google code, email, API message or cookie into the URL.
@@ -142,6 +153,6 @@ export function logout(req) {
   if (req.headers.get('origin') !== origin())
     return Response.json({ error: 'Invalid request origin.' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
   const headers = new Headers({ 'Cache-Control': 'no-store' })
-  for (const name of [sessionName, loginName, '__Host-ww3gmail']) headers.append('Set-Cookie', cookie(name, '', 0))
+  for (const name of [sessionName, legacySessionName, loginName, '__Host-ww3gmail']) headers.append('Set-Cookie', cookie(name, '', 0))
   return Response.json({ signedOut: true }, { headers })
 }
