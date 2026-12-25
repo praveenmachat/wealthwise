@@ -1,7 +1,7 @@
 import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
-import {investmentTotals,masterName,installment,currencies,cashFlowType,totals,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {investmentTotals,masterName,installment,currencies,cashFlowType,financeMode,totals,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -154,12 +154,15 @@ export function rows(s,items,asset=false){
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
     const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.typeId&&masterName(s.data,'types',it.typeId),it.category,it.methodId&&masterName(s.data,'methods',it.methodId),a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
-    return `<button class="row" data-act="${['investment','redemption'].includes(it.type)?'investDetails':it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'}" data-id="${esc(it.agreementId||it.id)}">
+    const target=['investment','redemption'].includes(it.type)?'investDetails':it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'
+    const linked=!asset&&financeMode(it)
+    const row=`<button class="row" data-act="${target}" data-id="${esc(it.agreementId||it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
-      <strong class="${!asset&&incoming?'green':''}">${asset||cashFlowType(it)==='writeOff'?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
+      <strong class="${!asset&&incoming?'green':''}">${asset||cashFlowType(it)==='writeOff'?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${target==='entry'?'<span class="editLabel">Edit</span>':linked?'':i('right',15)}
     </button>`
+    return linked?`<div class="linkedEntry">${row}${editPosting(it)}</div>`:row
   }).join('')
 }
 function investingPanel(s,t,fmt){
@@ -317,6 +320,36 @@ export function screen(s){
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }
 
+
+function editPosting(t){
+  return `<button type="button" class="textbtn" data-act="editFinance" data-id="${esc(t.id)}" aria-label="Edit ${esc(t.title)} on ${esc(t.date)}">Edit</button>`
+}
+
+export function agreementBody(data,a){
+  const g=a.agreement,borrow=a.kind==='Loan'
+  const action=(mode,title)=>`<button type="button" class="secondary" data-act="${mode}" data-id="${esc(a.id)}">${title}</button>`
+  const history=data.transactions.filter(t=>t.agreementId===a.id).sort((x,y)=>y.date.localeCompare(x.date))
+  return `<div class="stack">
+    <div class="line agreementSummary">
+      <div><p>${borrow?'Borrowed':'Lent'} ${a.currency} ${money(g.original,a.currency)}</p>
+        <small>Due ${esc(g.due)}${g.rate==null?'':' · '+esc(g.rate)+'% p.a.'}</small>
+        <b>${a.value?'Outstanding '+a.currency+' '+money(a.value,a.currency):'Closed'}</b>
+      </div>${action('editAgreement','Edit')}
+    </div>
+    ${!a.value?'':`<div class="agreementActions">${borrow?action('repay','Make repayment'):action('collect','Receive repayment')+action('loss','Write off')}</div>`}
+    ${history.length?`<section class="loanHistory"><h3>History</h3>${history.map(t=>{
+      const mode=financeMode(t),account=data.assets.find(b=>b.id===t.assetId)
+      return `<div class="line">
+        <div><b>${esc(t.category)} · ${money(t.amount,a.currency)}</b>
+          <small>${esc(t.date)}${account?' · '+esc(account.name):''}</small>
+          ${t.note?'<small>'+esc(t.note)+'</small>':''}
+          ${t.file?`<a download="${esc(t.file.name)}" href="${esc(t.file.data)}">Download attachment</a>`:''}
+        </div>
+        ${mode&&!['lend','borrow'].includes(mode)?editPosting(t):''}
+      </div>`
+    }).join('')}</section>`:'<small>This opening balance has no transaction history.</small>'}
+  </div>`
+}
 
 function financePanel(s,assets,fmt){
   const all=assets.filter(a=>a.agreement)

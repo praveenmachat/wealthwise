@@ -89,6 +89,20 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .line+.row,.line+#results,.line+.mix{margin-top:10px}
 .row .symbol{width:41px;height:41px;border-radius:14px}
 .row strong{letter-spacing:-.025em;max-width:44%;overflow-wrap:anywhere;text-align:right}
+.editLabel,.linkedEntry>.textbtn,.loanHistory .textbtn{font-size:13px;font-weight:750;color:var(--green);flex:none}
+.linkedEntry{display:flex;align-items:center;border-top:1px solid #edf1ee}
+.linkedEntry>.row{min-width:0;flex:1;border-top:0}
+.linkedEntry>.textbtn,.loanHistory .textbtn{min-height:44px;min-width:44px;justify-content:flex-end;padding-right:2px}
+.agreementSummary .secondary{flex:none}
+.agreementSummary b{display:block;margin-top:6px}
+.agreementActions{display:flex;gap:8px;flex-wrap:wrap}
+.agreementActions .secondary{flex:auto;padding-inline:12px}
+.loanHistory h3{font-size:16px;margin:4px 0 8px}
+.loanHistory .line{padding:10px 0;border-top:1px solid var(--border)}
+.loanHistory small{margin-top:3px}
+.loanHistory a{display:inline-block;margin-top:5px;color:var(--green);font-weight:700;font-size:13px}
+@media(max-width:375px){#results .row{gap:7px}#results .row .symbol{width:30px;height:32px;border-radius:10px}}
+@media(max-width:389px){.pair.agreementDates{display:grid;grid-template-columns:minmax(0,1fr)}}
 .green{color:var(--green)}
 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:172px;color:var(--muted);gap:8px;font-size:14px}
 .mix{display:flex;align-items:center;gap:clamp(16px,2.1vw,32px);min-height:162px}

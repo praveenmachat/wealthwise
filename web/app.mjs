@@ -1,7 +1,7 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
-import {budgetDate,esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
+import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -131,12 +131,14 @@ async function save(action){
     if(action.date)s.month=action.date.slice(0,7)
     s.filter=action.type||'investment';s.category='';s.q=''
   }
-  if(action.item){
-    if(action.item.date)s.month=action.item.date.slice(0,7)
+  if(action.item||action.op==='editFinance'){
+    const date=action.item?.date||action.date
+    if(date)s.month=date.slice(0,7)
     s.q='';s.category='';s.filter=''
   }
   sheet.close();draw()
   if(action.op.startsWith('budget'))return notify('Commitments updated. No transaction was added.')
+  if(action.op==='editFinance')return notify('Changes saved. Balances updated.')
   notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
@@ -614,6 +616,21 @@ async function click(b){
     }
     case 'clearCategory':s.category='';draw();root.querySelector('.filters')?.scrollIntoView({block:'start'});break
     case 'agreement':agreementDetails(s.data.assets.find(a=>a.id===key));break
+    case 'editAgreement':{
+      const a=s.data.assets.find(a=>a.id===key&&a.agreement)
+      if(!a)throw Error('Refresh to see the latest agreement.')
+      const mode=a.kind==='Loan'?'borrow':'lend'
+      const original=s.data.transactions.find(t=>t.agreementId===a.id&&t.type===mode)
+      financeForm(mode,a,a.currency,original||null)
+      break
+    }
+    case 'editFinance':{
+      const t=s.data.transactions.find(t=>t.id===key),mode=financeMode(t)
+      const a=mode&&s.data.assets.find(a=>a.id===t.agreementId&&a.agreement)
+      if(!a)throw Error('Refresh to see the latest history.')
+      financeForm(mode,a,a.currency,t)
+      break
+    }
     case 'lend':case 'borrow':case 'collect':case 'repay':case 'loss':financeForm(act,s.data.assets.find(a=>a.id===key));break
     case 'close':sheet.close();break
     case 'install':await install();break
@@ -798,34 +815,45 @@ if(query.get('action')==='help'&&!sheet.open)await run(()=>click({dataset:{act:'
 
 
 function agreementDetails(a){
-  const g=a.agreement,borrow=a.kind==='Loan'
-  const action=(mode,title)=>`<button class="secondary" data-act="${mode}" data-id="${a.id}">${title}</button>`
-  const history=s.data.transactions.filter(t=>t.agreementId===a.id).sort((x,y)=>y.date.localeCompare(x.date))
-  modal(a.name,`<p>${borrow?'Borrowed':'Lent'} ${a.currency} ${money(g.original,a.currency)} · Due ${g.due}${g.rate==null?'':' · '+g.rate+'% p.a.'}</p>
-    <p><b>${a.value?'Outstanding '+a.currency+' '+money(a.value,a.currency):'Closed'}</b></p>
-    ${!a.value?'':borrow?action('repay','Make repayment'):action('collect','Receive repayment')+' '+action('loss','Write off')}
-    <h3>History</h3>${history.map(t=>`<p>${t.date} · ${esc(t.category)} · ${money(t.amount,a.currency)}
-    <small>${esc(s.data.assets.find(b=>b.id===t.assetId)?.name)} ${esc(t.note)}</small>
-    ${t.file?`<a download="${esc(t.file.name)}" href="${esc(t.file.data)}">Download attachment</a>`:''}</p>`).join('')}`)
+  modal(a.name,agreementBody(s.data,a))
 }
-function financeForm(mode,a,code=s.currency){
-  const loss=mode==='loss',title={lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment',loss:'Write off bad debt'}[mode]
-  const accounts=s.data.assets.filter(b=>!b.inactive&&['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency)).sort((x,y)=>Number(y.currency===code)-Number(x.currency===code)).map(b=>[b.id,b.name+' · '+b.currency])
-  if(!loss&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
+
+// An absent edit argument creates a new posting. A null opening has no bank history.
+function financeForm(mode,a,code=s.currency,edit){
+  const editing=edit!==undefined,start=['lend','borrow'].includes(mode),loss=mode==='loss'
+  const openingOnly=edit===null,needsAccount=!loss&&!openingOnly
+  const title=editing?{lend:'Edit money lent',borrow:'Edit money borrowed',collect:'Edit repayment received',repay:'Edit repayment paid',loss:'Edit write-off',interest:'Edit interest'}[mode]
+    :{lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment',loss:'Write off bad debt'}[mode]
+  const accounts=s.data.assets.filter(b=>(!b.inactive||b.id===edit?.assetId)&&['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency))
+    .sort((x,y)=>Number(y.currency===code)-Number(x.currency===code))
+    .map(b=>[b.id,b.name+(b.last4?' · '+b.last4:'')+' · '+b.currency+(b.inactive?' · Inactive':'')])
+  if(needsAccount&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
+  const g=a?.agreement,amountLabel=mode==='interest'?'Interest amount':loss?'Amount written off':'Principal'
+  const principal=editing?(start?g.original:edit.amount):a?.value??''
+  const date=editing?(start?g.date:edit.date):today()
+  const dateField=input('date',openingOnly?'Start date':'Transaction date',date,'type="date" required max="'+today()+'"')
+  const allowInterest=!editing&&!start&&!loss
   modal(title,`<form>
-    ${a?'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>':input('name','Person or company','','required maxlength="80" list="contacts"')+'<datalist id="contacts">'+options(catalog(s.data,'people').filter(p=>!p.inactive).map(p=>p.name))+'</datalist>'}
-    ${loss?'<small>Reduces the amount owed without recording another expense.</small>':select('account','Account · currency',[[ '', 'Choose account'],...accounts],'')}
-    ${input('principal','Principal',a?a.value:'',amount+(a&&!loss?' min="0"':' min="0.01"'))}
-    ${input('date','Transaction date',today(),'type="date" required max="'+today()+'"')}
-    ${!a?input('due','Expected repayment','','type="date" required')+input('rate','Annual interest % (optional)','','type="number" min="0" step="0.01"'):' ' }
-    ${a&&!loss?input('interest','Actual interest (additional)',0,amount+' min="0"'):''}
-    ${input('note','Note','','maxlength="400"')}
-    <label>Attachment · PDF, PNG or JPEG up to 20 KB<input type="file" name="proof" accept="application/pdf,image/png,image/jpeg"></label>
-    ${mode==='lend'?'<small>Included in expenses. Use Receive repayment when the money comes back.</small>':mode==='collect'?'<small>The amount received counts as income. Only the principal reduces the outstanding loan.</small>':''}
-    <small>Record only new activity. Avoid duplicating existing balances or imported transactions. Rates are for reference.</small>
-    ${btn(title)}</form>`,async f=>{
+    ${start?input('name','Person or company',a?.name,'required maxlength="80" list="contacts"')+'<datalist id="contacts">'+options(catalog(s.data,'people').filter(p=>!p.inactive).map(p=>p.name))+'</datalist>'
+      :'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>'}
+    ${openingOnly?'<small>This opening balance has no bank transaction. Editing it only updates the agreement.</small>'
+      :loss?'<small>Reduces the amount owed without recording another expense.</small>'
+      :select('account','Account · currency',[['','Choose account'],...accounts],edit?.assetId||'')}
+    ${input('principal',amountLabel+(a?' ('+a.currency+')':''),principal,amount+(allowInterest?' min="0"':' min="0.01"'))}
+    ${start?'<div class="pair agreementDates">'+dateField+input('due','Expected repayment',g?.due,'type="date" required')+'</div>'
+      +input('rate','Annual interest % (optional)',g?.rate??'','type="number" min="0" max="1000" step="any"'):dateField}
+    ${allowInterest?input('interest','Actual interest (additional)',0,amount+' min="0"'):''}
+    ${openingOnly?'':input('note','Note',edit?.note,'maxlength="400"')+`
+      ${edit?.file?'<small>Attached · '+esc(edit.file.name)+' (kept unless replaced)</small>':''}
+      <label>${edit?.file?'Replace attachment':'Attachment'} · PDF, PNG or JPEG up to 20 KB<input type="file" name="proof" accept="application/pdf,image/png,image/jpeg"></label>`}
+    ${editing?(openingOnly?'':'<small>Changes apply to this entry only. Other payments stay in your history.</small>'):
+      mode==='lend'?'<small>Included in expenses. Use Receive repayment when the money comes back.</small>':mode==='collect'?'<small>The amount received counts as income. Only the principal reduces the outstanding loan.</small>':''}
+    ${editing?'':'<small>Record only new activity. Avoid duplicating existing balances or imported transactions. Rates are for reference.</small>'}
+    ${btn(editing?'Save changes':title)}
+    ${editing?`<button type="button" class="textbtn" data-act="agreement" data-id="${esc(a.id)}">Back to agreement</button>`:''}
+    </form>`,async f=>{
       let file
-      if(!loss&&!f.account)throw Error('Choose an account.')
+      if(needsAccount&&!f.account)throw Error('Choose an account.')
       if(f.proof?.size){
         if(f.proof.size>20480)throw Error('Attachment exceeds 20 KB.')
         file={name:f.proof.name,data:await new Promise((resolve,reject)=>{
@@ -835,9 +863,11 @@ function financeForm(mode,a,code=s.currency){
           reader.readAsDataURL(f.proof)
         })}
       }
-      if(loss&&!confirm('Write off this outstanding principal? No additional expense will be posted.'))return
-      await save({op:'finance',mode,id:a?.id||crypto.randomUUID(),event:crypto.randomUUID(),extra:crypto.randomUUID(),
-        account:f.account,date:f.date,due:f.due,name:f.name,rate:f.rate?Number(f.rate):null,note:f.note,file,principal:Number(f.principal),interest:Number(f.interest||0)})
+      if(loss&&!confirm(editing?'Update this write-off and the outstanding principal?':'Write off this outstanding principal? No additional expense will be posted.'))return
+      const details={mode,id:a?.id||id(),account:f.account,date:f.date,note:f.note,file,principal:Number(f.principal),
+        ...(start?{due:f.due,name:f.name,rate:f.rate?Number(f.rate):null}:{})}
+      if(editing)return save({op:'editFinance',...details,event:edit?.id??null})
+      await save({op:'finance',...details,event:id(),extra:id(),interest:Number(f.interest||0)})
     })
 }
 

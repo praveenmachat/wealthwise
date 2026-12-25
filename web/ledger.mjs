@@ -353,6 +353,7 @@ export function apply(data, action) {
     return {...data,preferredCurrency:currency(action.currency)}
   }
   if(action?.op==='finance')return finance(data,action)
+  if(action?.op==='editFinance')return editFinance(data,action)
   if(['transaction','removeTransaction'].includes(action?.op))
     check(!data.transactions.some(t=>(t.agreementId||t.transferId||['investment','redemption'].includes(t.type))&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
   if(action?.op==='assetCategory'){
@@ -463,32 +464,102 @@ export function apply(data, action) {
 }
 
 
+function agreementTerms({name,date,due,rate,principal}){
+  check(validDate(due)&&due>=date,'Expected repayment must be on or after the start date.')
+  check(rate===null||Number.isFinite(rate)&&rate>=0&&rate<=1000,'Check the annual rate.')
+  return {name:label(name,'name',80),agreement:{date,due,rate,original:principal}}
+}
+
+function financeAccount(data,id,agreement,originalId){
+  const key=uuid(id),account=data.assets.find(a=>a.id===key)
+  check(account&&(!account.inactive||account.id===originalId)&&['Bank','Cash'].includes(account.kind)&&
+    (!agreement||agreement.currency===account.currency),'Choose a matching bank or cash account.')
+  return account
+}
+
+function financeDetail({note,file},prior){
+  const detail={note:note===undefined?prior?.note||'':note?label(note,'note',400):''}
+  if(file){
+    fields(file,['name','data'])
+    check(typeof file.data==='string'&&file.data.length<=28000&&/^data:(image\/(png|jpeg)|application\/pdf);base64,[A-Za-z0-9+/]+=*$/.test(file.data),'Choose a small PNG, JPEG or PDF.')
+    detail.file={name:label(file.name,'filename'),data:file.data}
+  }
+  return detail
+}
+
+// Each posting has its own ID. Interest and principal can share a date and
+// account, so never infer pairs from their position in the transaction list.
+export function financeMode(t){
+  if(!t?.agreementId)return null
+  if(['lend','borrow','collect','repay'].includes(t.type))return t.type
+  if(cashFlowType(t)==='writeOff')return 'loss'
+  return t.assetId&&['income','expense'].includes(t.type)?'interest':null
+}
+
+function editFinance(data,f){
+  const {mode,date,principal}=f
+  const start=mode==='lend'||mode==='borrow'
+  fields(f,['op','mode','id','event','account','date','principal','note','file',...(start?['name','due','rate']:[])])
+  const id=uuid(f.id),prior=data.assets.find(a=>a.id===id)
+  check(prior?.agreement,'Choose an existing agreement.')
+  const borrowed=prior.kind==='Loan',g=prior.agreement
+  const history=data.transactions.filter(t=>t.agreementId===id)
+  const event=f.event===null?null:uuid(f.event)
+  const old=history.find(t=>t.id===event)
+  // An imported opening balance can have no bank posting. Never create one on edit.
+  const openingOnly=start&&event===null&&!history.some(t=>['lend','borrow'].includes(t.type))
+  check(openingOnly||old&&old.currency===prior.currency&&financeMode(old)===mode,'Choose the matching history entry.')
+  check((borrowed?['borrow','repay','interest']:['lend','collect','loss','interest']).includes(mode),'Check the agreement type.')
+  check(validDate(date)&&date<=dubaiToday(),'Check the transaction date.')
+  check(cents(principal)>0,'Enter an amount greater than zero.')
+  const next={...prior}
+  let outstanding=cents(prior.value)
+  if(start){
+    check(history.every(t=>t===old||t.date>=date),'The start date cannot be after another history entry.')
+    const terms=agreementTerms(f)
+    next.name=terms.name
+    next.agreement={...g,...terms.agreement}
+    outstanding+=cents(principal)-cents(g.original)
+  }else{
+    check(date>=g.date,'The date cannot be before the agreement started.')
+    if(mode!=='interest')outstanding+=cents(old.amount)-cents(principal)
+  }
+  check(outstanding>=0&&outstanding<=cents(next.agreement.original),start?
+    'Principal cannot be less than the total already repaid or written off.':
+    'This amount would exceed the remaining principal after other payments and write-offs.')
+  next.value=outstanding/100
+  let updated
+  if(openingOnly){
+    check(!f.account&&!f.file&&!f.note,'This opening balance has no transaction.')
+  }else{
+    check(mode!=='loss'||!f.account,'A write-off has no bank account.')
+    const account=mode==='loss'?null:financeAccount(data,f.account,prior,old.assetId)
+    updated={...old,...financeDetail(f,old),assetId:account?.id??null,date,amount:principal}
+  }
+  const transactions=data.transactions.map(t=>{
+    if(t.agreementId!==id)return t
+    const row=t===old?updated:t
+    return next.name===prior.name?row:{...row,title:row.category+' · '+next.name}
+  })
+  return {...data,assets:upsert(data.assets,next),transactions}
+}
+
 function finance(data,f){
   fields(f,['op','mode','id','account','date','due','name','rate','note','file','principal','interest','event','extra'])
-  const {mode,date,due,rate,file}=f
+  const {mode,date}=f
   const start=['lend','borrow'].includes(mode), loss=mode==='loss'
   const id=uuid(f.id),event=uuid(f.event),extra=uuid(f.extra)
   check(event!==extra&&!data.transactions.some(t=>[event,extra].includes(t.id)),'Duplicate payment.')
   const prior=data.assets.find(a=>a.id===id)
   check(start?!prior:prior?.agreement&&prior.value>0&&
     (prior.kind==='Loan'?mode==='repay':['collect','loss'].includes(mode)),'Select an open agreement.')
-  const account=loss?null:data.assets.find(a=>a.id===uuid(f.account))
-  check(loss||account&&!account.inactive&&['Bank','Cash'].includes(account.kind)&&(!prior||prior.currency===account.currency),'Choose a matching bank or cash account.')
+  const account=loss?null:financeAccount(data,f.account,prior)
   check(validDate(date)&&date<=dubaiToday()&&(!prior||date>=prior.agreement.date),'Check the payment date.')
-  if(start){
-    check(validDate(due)&&due>=date,'Expected repayment must be on or after the start date.')
-    check(rate===null||Number.isFinite(rate)&&rate>=0&&rate<=1000,'Check the annual rate.')
-  }
   const p=cents(f.principal),i=cents(f.interest)
   check(p>=0&&i>=0&&(start||loss?p>0&&!i:p+i>0)&&(!prior||p<=cents(prior.value)),'Check principal and interest. Principal cannot exceed the outstanding amount.')
-  const a=start?{id,name:label(f.name,'name',80),currency:account.currency,kind:mode==='lend'?'Other':'Loan',value:f.principal,
-    agreement:{date,due,rate,original:f.principal}}:{...prior,value:(cents(prior.value)-p)/100}
-  const detail={agreementId:id,date,currency:a.currency,assetId:account?.id??null,source:'manual',note:f.note?label(f.note,'note',400):''}
-  if(file){
-    fields(file,['name','data'])
-    check(typeof file.data==='string'&&file.data.length<=28000&&/^data:(image\/(png|jpeg)|application\/pdf);base64,[A-Za-z0-9+/]+=*$/.test(file.data),'Choose a small PNG, JPEG or PDF.')
-    detail.file={name:label(file.name,'filename'),data:file.data}
-  }
+  const a=start?{id,...agreementTerms(f),currency:account.currency,kind:mode==='lend'?'Other':'Loan',value:f.principal}
+    :{...prior,value:(cents(prior.value)-p)/100}
+  const detail={agreementId:id,date,currency:a.currency,assetId:account?.id??null,source:'manual',...financeDetail(f)}
   const transactions=[...data.transactions]
   if(p){
     const category={lend:'Money lent',borrow:'Money borrowed',collect:'Principal received',repay:'Principal paid',loss:'Bad debt'}[mode]
