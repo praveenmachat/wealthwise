@@ -13,7 +13,7 @@ test('new mutual funds require SIP or lump sum and validate SIP settings',()=>{
   const lump=create({...a,fundType:'lumpSum'})
   assert.equal(lump.assets[0].fundType,'lumpSum')
   assert.equal(lump.assets[0].sips,undefined)
-  assert.doesNotMatch(screen(state(lump)),/data-act="sip"/)
+  assert.doesNotMatch(screen(state(lump)),/data-(?:act|target)="sip"/)
   assert.throws(()=>create({...a,fundType:'sip'}))
   for(const sipPlan of [{...plan,amount:0},{...plan,amount:'1000'},{...plan,due:'2025-02-30'}]){
     assert.throws(()=>create({...a,fundType:'sip',sipPlan}))
@@ -27,6 +27,7 @@ test('new mutual funds require SIP or lump sum and validate SIP settings',()=>{
 test('due SIP stays pending until paid, rejects repeat or future confirmation, and rolls month-end dates',()=>{
   const a=fund(),data=create({...a,fundType:'sip',sipPlan:plan})
   const first={op:'sip',id:a.id,plan:0,due:plan.due,value:26000}
+  assert.match(screen(state(data)),/data-tab="assets" data-target="sip"/)
   assert.match(screen(state(data)),/SIP due 2025-01-31/)
   assert.match(screen({...state(data),mask:true}),/INR ••••/)
   const after=apply(data,first)
@@ -43,7 +44,7 @@ test('due SIP stays pending until paid, rejects repeat or future confirmation, a
   assert.equal(second.transactions.length,0)
   const future=create({...a,fundType:'sip',sipPlan:{...plan,due:'2099-01-31'}})
   assert.throws(()=>apply(future,{...first,due:'2099-01-31'}))
-  assert.doesNotMatch(screen(state(future)),/data-act="sip"/)
+  assert.doesNotMatch(screen(state(future)),/data-(?:act|target)="sip"/)
   assert.equal(monthlyDate('2028-01-31',31),'2028-02-29')
   assert.equal(sipDue(data.assets[0].sips[0],'2025-01-30'),false)
   assert.equal(sipDue(data.assets[0].sips[0],'2025-01-31'),true)
@@ -52,7 +53,7 @@ test('legacy SIPs remain intact and enable reminders independently without assum
   const a={...fund(),sips:[{status:'Active',start:'2025-01-31',end:'2099-04-30',amount:1000},{status:'Cancelled',start:'2025-01-01',end:'2099-01-01',amount:250}]}
   const data={...emptyState(),assets:[a]}
   assert.match(screen(state(data)),/Set SIP payment reminder/)
-  assert.doesNotMatch(screen(state(data)),/data-act="sip"/)
+  assert.doesNotMatch(screen(state(data)),/data-(?:act|target)="sip"/)
   assert.equal(nextSip(a.sips[0],'2025-02-28'),'2025-02-28')
   const setup=apply(data,{op:'sipSetup',id:a.id,plan:0,settings:{amount:1000,due:'2025-02-28'}})
   assert.equal(setup.assets[0].sips[0].day,31)

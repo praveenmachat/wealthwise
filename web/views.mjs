@@ -182,10 +182,10 @@ function overview(s,t,assets,fmt){
   const now=today()
   for(const a of s.data.assets){
     if(!s.fx&&a.currency!==s.currency&&a.kind!=='Fund')continue
-    if(a.emi?.due&&a.value>0&&a.emi.due<=now)reminder('assets','emi',a.id,a.name+' · EMI due '+a.emi.due)
+    if(a.emi?.due&&a.value>0&&a.emi.due<=now)reminder('assets','emi',a.id,a.name+' · EMI due '+a.emi.due+' · '+s.currency+' '+fmt(convert(s,installment(a),a.currency)))
     if(a.agreement&&a.value>0&&a.agreement.due<=now)reminder('flow','agreement',a.id,a.name+' · '+(a.kind==='Loan'?'Pay':'Collect')+' · '+a.agreement.due)
     if(a.kind==='Fund')for(const [j,p] of (a.sips||[]).entries()){
-      if(sipDue(p))reminder('assets','sip',a.id,a.name+' · SIP due '+p.due,j)
+      if(sipDue(p))reminder('assets','sip',a.id,a.name+' · SIP due '+p.due+' · '+a.currency+' '+(s.mask?'••••':money(p.amount,a.currency)),j)
       else if(sipNeedsSetup(p))reminder('assets','sipSetup',a.id,a.name+' · Set SIP payment reminder',j)
     }
   }

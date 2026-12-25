@@ -5,7 +5,7 @@ import {screen} from '../web/views.mjs'
 test('Dubai instalments require confirmation, resist replay and retain the original monthly day',()=>{
  const id=crypto.randomUUID(),a={id,kind:'Loan',currency:'AED',name:'Loan',value:300.22,emi:{day:29,left:3,due:'2025-01-29',amount:100}}
  const d={...emptyState(),assets:[a]},op={op:'emi',id,due:a.emi.due,value:200.22}
- assert.match(screen({data:d,tab:'home',month:'2025-01',currency:'AED'}),/data-act="emi"/)
+ assert.match(screen({data:d,tab:'home',month:'2025-01',currency:'AED'}),/data-tab="assets" data-target="emi"/)
  const b=apply(d,op)
  assert.equal(b.assets[0].emi.due,'2025-02-28')
  assert.throws(()=>apply(b,op))
