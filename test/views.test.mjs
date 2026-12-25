@@ -76,7 +76,7 @@ test('asset values and cash flow summaries include linked transactions and suppo
   const flow = render({ tab: 'flow' })
   assert.ok(flow.querySelector('.title + .imports'))
   assert.deepEqual(Array.from(flow.querySelectorAll('.imports button'),b=>b.dataset.act),['sms','image','mail'])
-  assert.ok(flow.querySelector('.imports + [data-act="reviews"] + .entries #results'))
+  assert.ok(flow.querySelector('.imports + .monthlyTotals + [data-act="reviews"] + .entries #results'))
   assert.ok(flow.querySelector('.entries + #finance'))
   assert.ok(flow.querySelector('.entries [data-act="sipReview"]'))
   assert.equal(flow.querySelector('.stats,.investmentSummary,.payday'),null)
@@ -86,6 +86,45 @@ test('asset values and cash flow summaries include linked transactions and suppo
     assert.deepEqual(filtered(state({ q })).map(t => t.title), ['Market'])
   assert.deepEqual(filtered(state({ q: 'savings', filter: 'income' })).map(t => t.title), ['Payday'])
   assert.deepEqual(filtered(state({ q: 'Market', filter: 'income' })), [])
+})
+
+test('monthly totals sit above history and use the whole selected month, currency and privacy setting',()=>{
+  const flow=options=>render({tab:'flow',...options})
+  const values=options=>contents(flow(options),'.monthlyTotals strong')
+  const doc=flow({data:emptyState()})
+  assert.ok(doc.querySelector('.imports + .monthlyTotals + .entries'))
+  assert.equal(doc.querySelector('.monthlyTotals').getAttribute('aria-label'),'January 2027 totals')
+  assert.deepEqual(Array.from(doc.querySelectorAll('.monthlyTotals [data-tab="flow"][data-target="entries"]'),b=>b.dataset.filter),['income','expense'])
+  assert.deepEqual(values({data:emptyState()}),['AED 0.00','AED 0.00'])
+  assert.deepEqual(values({filter:'expense',category:'Groceries',q:'no results'}),['AED 2,000.00','AED 88.15'])
+  assert.deepEqual(values({month:'2026-12'}),['AED 0.00','AED 40.00'])
+  assert.deepEqual(values({currency:'INR'}),['INR 0.00','INR 100.00'])
+  assert.deepEqual(values({fx:{rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9},date:'2027-01-10'}}),['AED 2,000.00','AED 92.15'])
+  assert.deepEqual(values({mask:true}),['AED ••••','AED ••••'])
+  const {data}=state()
+  for(const type of ['lend','borrow','collect','repay','transferIn','transferOut','investment','redemption']){
+    data.transactions.push({...data.transactions[0],id:randomUUID(),type,amount:125})
+  }
+  assert.deepEqual(values({data}),['AED 2,000.00','AED 88.15'])
+})
+
+test('lending controls are on Income & expenses only, with agreements still in assets and totals',()=>{
+  const {data}=state()
+  for(const [kind,value] of [['Other',300],['Loan',100]]){
+    data.assets.push({id:randomUUID(),kind,name:'Agreement '+kind,currency:'AED',value,
+      agreement:{date:'2027-01-01',due:'2099-01-01',original:value}})
+  }
+  const assets=render({tab:'assets',data})
+  assert.equal(assets.querySelector('#finance,[data-act="lend"],[data-act="borrow"]'),null)
+  assert.deepEqual(contents(assets,'.stats strong'),['2,800.00','313.15','2,486.85'])
+  assert.deepEqual(contents(assets,'[data-kind="Money lent"] [data-act="agreement"] strong'),['300.00'])
+  assert.deepEqual(contents(assets,'[data-kind="Borrowed"] [data-act="agreement"] strong'),['100.00'])
+  assert.ok(assets.querySelector('.legend [data-group="Money lent"]'))
+  const flow=render({tab:'flow',data})
+  assert.equal(flow.querySelectorAll('#finance').length,1)
+  for(const act of ['lend','borrow'])assert.ok(flow.querySelector('#finance [data-act="'+act+'"]'))
+  assert.equal(flow.querySelectorAll('#finance [data-act="agreement"]').length,2)
+  assert.equal(render({data}).querySelectorAll('[data-tab="flow"][data-target="finance"]').length,2)
 })
 
 test('amount hiding covers rows, totals, chart labels, titles and bar heights', () => {

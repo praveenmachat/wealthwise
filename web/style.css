@@ -286,7 +286,26 @@ main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
 .sipCandidates label.check{padding:13px 2px;border-top:1px solid var(--border);overflow-wrap:anywhere}
 #investBooking select{max-width:100%;min-width:0}
 
-/* Entry shortcuts sit directly above searchable history. */
+/* Month totals use the same income and expense cues as the entries. */
+.monthlyTotals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:var(--gap);padding:0;border-radius:17px}
+.monthlyTotals button{min-width:0;justify-content:flex-start;text-align:left;padding:14px var(--unit);gap:10px;font-size:14px}
+.monthlyTotals button+button{border-left:1px solid var(--border)}
+.monthlyTotals button:hover{background:#f5f9f6}
+.monthlyTotals button:focus-visible{outline-offset:-4px;border-radius:inherit}
+.monthlyTotals .symbol{height:34px;width:34px;border-radius:11px}
+.monthlyTotals strong{margin-left:auto;font-size:clamp(18px,1.7vw,22px);letter-spacing:-.03em;overflow-wrap:anywhere;text-align:right}
+.monthlyTotals small{display:inline;font-size:12px;font-weight:650;letter-spacing:0}
+@media(max-width:690px){
+ .monthlyTotals button{display:grid;grid-template-columns:auto 1fr;gap:3px 5px;padding:12px clamp(8px,3vw,16px);font-size:13px}
+ .monthlyTotals .symbol{height:19px;width:19px;background:none}
+ .monthlyTotals strong{grid-column:1/-1;margin:0;text-align:left;font-size:clamp(15px,4.6vw,19px)}
+ .monthlyTotals small{font-size:11px}
+}
+@media(max-width:350px){
+ .monthlyTotals button{font-size:12px;gap:3px}
+ .monthlyTotals .symbol{width:16px}
+}
+
 .entries>.line:first-child{flex-wrap:wrap;gap:4px 12px;margin-bottom:12px}
 .entries>.line:first-child>.line{gap:6px;margin-left:auto}
 .entries>.line .textbtn{font-size:13px}
