@@ -111,11 +111,13 @@ test('ledger CRUD persists across requests and a stale client cannot replace a n
   await save({ op: 'transaction', item: edit })
   await result(await write(cookie, 2, { op: 'transaction', item: purchase }), 409)
   assert.deepEqual((await result(await read(cookie))).data.transactions, [edit])
-  await save({ op: 'removeAsset', id: asset.id })
-  assert.deepEqual(state.data.assets, [])
-  assert.deepEqual(state.data.transactions, [{ ...edit, assetId: null }])
+  await result(await write(cookie, state.revision, { op: 'removeAsset', id: asset.id }), 400)
+  assert.deepEqual(await result(await read(cookie)), state)
+  assert.deepEqual(state.data.transactions, [edit])
   await save({ op: 'removeTransaction', id: purchase.id })
   assert.deepEqual(state.data.transactions, [])
+  await save({ op: 'removeAsset', id: asset.id })
+  assert.deepEqual(state.data.assets, [])
 })
 
 test('Gmail connection and deduplication data survive edits without reaching ledger responses', async t => {
