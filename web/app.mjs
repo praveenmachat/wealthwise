@@ -130,7 +130,7 @@ async function save(action){
     s.q='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -546,6 +546,8 @@ async function click(b){
   const {act,tab,id:key,month}=b.dataset
   if(tab){s.tab=tab;s.q='';s.filter='';draw();window.scrollTo(0,0);return}
   switch(act){
+    case 'agreement':agreementDetails(s.data.assets.find(a=>a.id===key));break
+    case 'lend':case 'borrow':case 'collect':case 'repay':case 'loss':financeForm(act,s.data.assets.find(a=>a.id===key));break
     case 'close':sheet.close();break
     case 'install':await install();break
     case 'precision':s.exactRupees=!s.exactRupees;draw();break
@@ -679,3 +681,45 @@ try{
   if(query.get('login')==='error')sessionChannel?.postMessage({signedOut:true})
 }
 
+
+function agreementDetails(a){
+  const g=a.agreement,borrow=a.kind==='Loan'
+  const action=(mode,title)=>`<button class="secondary" data-act="${mode}" data-id="${a.id}">${title}</button>`
+  const history=s.data.transactions.filter(t=>t.agreementId===a.id).sort((x,y)=>y.date.localeCompare(x.date))
+  modal(a.name,`<p>${borrow?'Borrowed':'Lent'} ${a.currency} ${money(g.original,a.currency)} · Due ${g.due}${g.rate==null?'':' · '+g.rate+'% p.a.'}</p>
+    <p><b>${a.value?'Outstanding '+a.currency+' '+money(a.value,a.currency):'Closed'}</b></p>
+    ${!a.value?'':borrow?action('repay','Make repayment'):action('collect','Receive repayment')+' '+action('loss','Write off')}
+    <h3>History</h3>${history.map(t=>`<p>${t.date} · ${esc(t.category)} · ${money(t.amount,a.currency)}
+    <small>${esc(s.data.assets.find(b=>b.id===t.assetId)?.name)} ${esc(t.note)}</small>
+    ${t.file?`<a download="${esc(t.file.name)}" href="${esc(t.file.data)}">Download attachment</a>`:''}</p>`).join('')}`)
+}
+function financeForm(mode,a){
+  const loss=mode==='loss',title={lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment',loss:'Write off bad debt'}[mode]
+  const accounts=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency)).map(b=>[b.id,b.name+' · '+b.currency])
+  if(!loss&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
+  modal(title,`<form>
+    ${a?'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>':input('name','Person or company','','required maxlength="80"')}
+    ${loss?'<small>Records an expense without changing your bank balance.</small>':select('account','Account · currency',accounts)}
+    ${input('principal','Principal',a?a.value:'',amount+(a&&!loss?' min="0"':' min="0.01"'))}
+    ${input('date','Transaction date',today(),'type="date" required max="'+today()+'"')}
+    ${!a?input('due','Expected repayment','','type="date" required')+input('rate','Annual interest % (optional)','','type="number" min="0" step="0.01"'):' ' }
+    ${a&&!loss?input('interest','Actual interest (additional)',0,amount+' min="0"'):''}
+    ${input('note','Note','','maxlength="400"')}
+    <label>Attachment · PDF, PNG or JPEG up to 20 KB<input type="file" name="proof" accept="application/pdf,image/png,image/jpeg"></label>
+    <small>Record only new activity. Avoid duplicating existing balances or imported transactions. Rates are for reference.</small>
+    ${btn(title)}</form>`,async f=>{
+      let file
+      if(f.proof?.size){
+        if(f.proof.size>20480)throw Error('Attachment exceeds 20 KB.')
+        file={name:f.proof.name,data:await new Promise((resolve,reject)=>{
+          const reader=new FileReader()
+          reader.onload=()=>resolve(reader.result)
+          reader.onerror=()=>reject(Error('Cannot read file.'))
+          reader.readAsDataURL(f.proof)
+        })}
+      }
+      if(loss&&!confirm('Record this principal as a bad debt expense?'))return
+      await save({op:'finance',mode,id:a?.id||crypto.randomUUID(),event:crypto.randomUUID(),extra:crypto.randomUUID(),
+        account:f.account,date:f.date,due:f.due,name:f.name,rate:f.rate?Number(f.rate):null,note:f.note,file,principal:Number(f.principal),interest:Number(f.interest||0)})
+    })
+}

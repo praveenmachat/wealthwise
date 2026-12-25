@@ -99,6 +99,7 @@ function displayMoney(s,n){
   return money(n,s.currency)
 }
 function groupKind(s,a){
+  if(a.agreement)return a.kind==='Loan'?'Borrowed':'Money lent'
   if(a.kind==='Other' && a.categoryId)return s.data.assetCategories?.find(c=>c.id===a.categoryId)?.name||'Other'
   return isSip(a)?'SIP Funds':a.kind==='Fund'?'Lump Sum Funds':a.kind
 }
@@ -113,7 +114,7 @@ function assetRows(s,assets){
   const labels={__proto__:null,Bank:'Bank accounts',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
   return [...groups].map(([kind,items])=>{
     if(kind==='Stocks')return shareGroup(s,items)
-    const debt=['Loan','Credit card'].includes(kind)
+    const debt=['Loan','Credit card','Borrowed'].includes(kind)
     const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
     const symbol=({__proto__:null,Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
     return `<details class="assetGroup" data-kind="${esc(kind)}"><summary class="row">
@@ -154,11 +155,11 @@ export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
     <button data-act="${asset?'asset':'entry'}" class="textbtn">${asset?'Add an asset':'Add a transaction'} ${i('right',16)}</button></div>`
   return items.map(it=>{
-    const incoming=it.type==='income'
+    const incoming=['income','borrow','collect'].includes(it.type)
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
     const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
-    return `<button class="row" data-act="${asset?'asset':'entry'}" data-id="${esc(it.id)}">
+    return `<button class="row" data-act="${it.agreement||it.agreementId?'agreement':asset?'asset':'entry'}" data-id="${esc(it.agreementId||it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
@@ -233,13 +234,27 @@ export function screen(s){
     })).join('')}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     ${home?`<div class="grid">${trend(s,t,fmt)}</div>`:`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>`}
-    ${asset?'':imports(s)}
+    ${financePanel(s,assets,fmt)}${asset?'':imports(s)}
     ${home?`<div class="grid lower"><section class="card"><div class="line"><h2>Recent transactions</h2><button data-tab="flow" class="textbtn">View all ${i('right',16)}</button></div>
     ${rows(s,transactions(s).slice(0,5))}</section>${allocation(s,assets,fmt)}</div>`:
     asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
-      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses']],s.filter)}</select></div>
+      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['lend','Lent'],['borrow','Borrowed'],['collect','Received principal'],['repay','Paid principal']],s.filter)}</select></div>
       <div id="results">${rows(s,filtered(s))}</div></section>`}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }
 
+
+function financePanel(s,assets,fmt){
+  const all=assets.filter(a=>a.agreement)
+  const overdue=a=>a.value&&a.agreement.due<today()
+  const groups=['Other','Loan'].map((kind,j)=>{
+    const items=all.filter(a=>a.kind===kind)
+    if(!items.length)return ''
+    const sum=fn=>fmt(items.reduce((n,a)=>n+convert(s,fn(a),a.currency),0))
+    return `<details class="assetGroup"><summary class="row"><span class="grow"><b>${j?'Borrowed':'Lent'} · ${s.currency}</b><small>Total ${sum(a=>a.agreement.original)} · ${j?'Repaid':'Received'} ${sum(a=>s.data.transactions.filter(t=>t.agreementId===a.id&&t.type===(j?'repay':'collect')).reduce((v,t)=>v+t.amount,0))} · Overdue ${sum(a=>overdue(a)?a.value:0)}</small></span><strong>${sum(a=>a.value)}</strong>${i('right',16)}</summary>${rows(s,items,true)}</details>`
+  }).join('')
+  return `<section class="card" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">Lend money</button><button class="secondary" data-act="borrow">Borrow money</button></div></div>
+  <small>${all.length?'Outstanding principal · Select a record to view history or record a repayment.':'Track principal separately from income and expenses.'}</small>
+  ${all.filter(a=>a.value&&a.agreement.due<=today()).map(a=>`<button class="callout" data-act="agreement" data-id="${a.id}">${esc(a.name)} · ${overdue(a)?'Overdue':'Due today'} · ${a.agreement.due} · ${a.kind==='Loan'?'Make':'Receive'} repayment</button>`).join('')}${groups}</section>`
+}

@@ -55,7 +55,7 @@ function add(a, b) {
   return sum
 }
 
-const delta = tx => tx.type === 'income' ? cents(tx.amount) : -cents(tx.amount)
+const delta = tx => ['income','borrow','collect'].includes(tx.type) ? cents(tx.amount) : -cents(tx.amount)
 const opening = asset => liabilities.includes(asset.kind) ? -cents(asset.value) : cents(asset.value)
 
 function accountCents(data, asset, replacement = null) {
@@ -91,7 +91,7 @@ export function totals(data, code, month) {
     if (position?.linked) position.value = add(position.value, delta(tx))
     if (tx.date.slice(0, 7) !== month) continue
     if (tx.type === 'income') income = add(income, cents(tx.amount))
-    else expense = add(expense, cents(tx.amount))
+    else if(tx.type==='expense') expense = add(expense, cents(tx.amount))
   }
   // An overdrawn bank account is debt. A card credit is an asset.
   for (const { value } of positions.values()) {
@@ -223,6 +223,7 @@ function assetRecord(data, input) {
   const last4 = input.last4 ?? ''
   check(typeof last4 === 'string' && /^(?:\d{4})?$/.test(last4), 'Enter the last four digits or leave them blank.')
   const old = data.assets.find(a => a.id === id)
+  check(!old?.agreement,'Use Lending & Borrowing for this record.')
   const categoryId = input.categoryId === undefined && kind === 'Other' ? old?.categoryId : input.categoryId
   if (categoryId != null) {
     check(kind==='Other' && uuid(categoryId)===categoryId && data.assetCategories?.some(c=>c.id===categoryId),
@@ -296,6 +297,9 @@ export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 export function apply(data, action) {
+  if(action?.op==='finance')return finance(data,action)
+  if(['transaction','removeTransaction'].includes(action?.op))
+    check(!data.transactions.some(t=>t.agreementId&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
   if(action?.op==='assetCategory'){
     fields(action,['op','item'])
     return saveCategory(data,action.item)
@@ -367,6 +371,7 @@ export function apply(data, action) {
         return {...current,assets:[item,...current.assets]}
       }
       check(prior&&prior.currency===row.currency&&prior.kind===row.kind,'Check the account type and currency.')
+      check(!prior.agreement,'Use Lending & Borrowing for this record.')
       check(!prior.navHolding,'This SIP is NAV-tracked. Edit its units in Asset Management instead.')
       const basis=add(cents(prior.value),desired-cents(balance(current,prior)))/100
       cents(basis)
@@ -393,7 +398,43 @@ export function apply(data, action) {
   if (action.op === 'removeTransaction') return { ...data, transactions: remove(data.transactions, id) }
   if (action.op === 'dismiss') return { ...data, reviews: remove(data.reviews, id) }
   check(action.op === 'removeAsset', 'Unknown update.')
+  check(!data.assets.some(a=>a.id===id&&a.agreement)&&!data.transactions.some(t=>t.assetId===id&&t.agreementId),'This record has linked lending or borrowing history.')
   const unlink = t => t.assetId === id ? { ...t, assetId: null } : t
   return { ...data, assets: remove(data.assets, id), transactions: data.transactions.map(unlink), reviews: data.reviews.map(unlink) }
 }
 
+
+function finance(data,f){
+  fields(f,['op','mode','id','account','date','due','name','rate','note','file','principal','interest','event','extra'])
+  const {mode,date,due,rate,file}=f
+  const start=['lend','borrow'].includes(mode), loss=mode==='loss'
+  const id=uuid(f.id),event=uuid(f.event),extra=uuid(f.extra)
+  check(event!==extra&&!data.transactions.some(t=>[event,extra].includes(t.id)),'Duplicate payment.')
+  const prior=data.assets.find(a=>a.id===id)
+  check(start?!prior:prior?.agreement&&prior.value>0&&
+    (prior.kind==='Loan'?mode==='repay':['collect','loss'].includes(mode)),'Select an open agreement.')
+  const account=loss?null:data.assets.find(a=>a.id===uuid(f.account))
+  check(loss||account&&['Bank','Cash'].includes(account.kind)&&(!prior||prior.currency===account.currency),'Choose a matching bank or cash account.')
+  check(validDate(date)&&date<=dubaiToday()&&(!prior||date>=prior.agreement.date),'Check the payment date.')
+  if(start){
+    check(validDate(due)&&due>=date,'Expected repayment must be on or after the start date.')
+    check(rate===null||Number.isFinite(rate)&&rate>=0&&rate<=1000,'Check the annual rate.')
+  }
+  const p=cents(f.principal),i=cents(f.interest)
+  check(p>=0&&i>=0&&(start||loss?p>0&&!i:p+i>0)&&(!prior||p<=cents(prior.value)),'Check principal and interest. Principal cannot exceed the outstanding amount.')
+  const a=start?{id,name:label(f.name,'name',80),currency:account.currency,kind:mode==='lend'?'Other':'Loan',value:f.principal,
+    agreement:{date,due,rate,original:f.principal}}:{...prior,value:(cents(prior.value)-p)/100}
+  const detail={agreementId:id,date,currency:a.currency,assetId:account?.id??null,source:'manual',note:f.note?label(f.note,'note',400):''}
+  if(file){
+    fields(file,['name','data'])
+    check(typeof file.data==='string'&&file.data.length<=28000&&/^data:(image\/(png|jpeg)|application\/pdf);base64,[A-Za-z0-9+/]+=*$/.test(file.data),'Choose a small PNG, JPEG or PDF.')
+    detail.file={name:label(file.name,'filename'),data:file.data}
+  }
+  const transactions=[...data.transactions]
+  if(p){
+    const category={lend:'Money lent',borrow:'Money borrowed',collect:'Principal received',repay:'Principal paid',loss:'Bad debt'}[mode]
+    transactions.unshift({...detail,id:event,type:loss?'expense':mode,title:category+' · '+a.name,category,amount:f.principal})
+  }
+  if(i)transactions.unshift({...(p?{...detail,note:'',file:undefined}:detail),id:extra,type:mode==='collect'?'income':'expense',category:'Interest',title:'Interest · '+a.name,amount:f.interest})
+  return {...data,assets:upsert(data.assets,a),transactions}
+}
