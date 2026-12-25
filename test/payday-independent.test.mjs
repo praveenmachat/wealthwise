@@ -1,13 +1,81 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {apply,emptyState} from '../web/ledger.mjs'
-import {projectPayday} from '../web/payday.mjs'
+import {projectPayday,upcomingPayments} from '../web/payday.mjs'
 
 import {randomUUID as uid} from 'node:crypto'
 const asset=(kind,value,props={})=>({id:uid(),name:kind,kind,value,currency:'AED',...props})
 const item=(due,amount,props={})=>({id:uid(),name:'Utility',due,amount,currency:'AED',repeat:'once',day:Number(due.slice(-2)),paid:false,...props})
 const workspace=(date,assets,items=[],transactions=[])=>({...emptyState(),assets,transactions,budget:{date,accounts:null,items}})
 const tx=(a,type,amount,date='2026-12-25')=>({id:uid(),assetId:a.id,type,currency:a.currency,amount,date,title:'Entry',source:'manual',category:'Groceries'})
+
+test('Upcoming payments use 30 days, independent of saved payday, excluding settled and incoming amounts',()=>{
+  const data=workspace('2026-12-26',[
+    asset('Loan',95,{emi:{amount:100,left:1,day:3,due:'2027-01-03'}}),
+    asset('Loan',0,{emi:{amount:50,left:0,due:null}}),
+    asset('Other',8000,{agreement:{due:'2026-12-26'}}),
+    asset('Loan',50.05,{agreement:{due:'2026-12-25'}}),
+    asset('Loan',0,{agreement:{due:'2026-12-25'}}),
+    asset('Fund',200,{sips:[
+      {status:'Cancelled',amount:15,due:'2026-12-27'},
+      {status:'Active',amount:20,due:'2027-01-01',end:'2026-12-31'},
+      {status:'Active',amount:30,due:'2027-01-02'}
+    ]})
+  ],[item('2027-01-23',50.03),item('2027-01-24',5),item('2026-12-24',10),item('2027-01-11',100,{paid:true})])
+  const original=structuredClone(data)
+  const {rows,through,total}=upcomingPayments(data,'AED','2026-12-25')
+  assert.equal(through,'2027-01-23')
+  assert.deepEqual(rows.map(r=>[r.kind,r.due,r.value]),[
+    ['Other','2026-12-24',10],['Borrowed','2026-12-25',50.05],['SIPs','2027-01-02',30],
+    ['EMIs','2027-01-03',95],['Other','2027-01-23',50.03]
+  ])
+  assert.equal(rows[2].plan,2)
+  assert.equal(total,235.08)
+  assert.deepEqual(data,original)
+})
+
+test('Upcoming payments collapse arrears, separate upcoming dates, preserve month-end and cap the final EMI',()=>{
+  const data=workspace(null,[
+    asset('Loan',345,{emi:{day:31,due:'2027-11-30',left:4,amount:100}}),
+    asset('Fund',100,{sips:[{status:'Active',day:31,due:'2028-01-31',amount:10,end:'2028-01-31'}]})
+  ],[item('2000-01-31',2,{repeat:'monthly'})])
+  const {rows,through}=upcomingPayments(data,'AED','2028-01-31')
+  assert.equal(through,'2028-02-29')
+  assert.deepEqual(rows.filter(r=>r.kind==='EMIs').map(r=>[r.due,r.count,r.value]),[
+    ['2027-11-30',2,200],['2028-01-31',1,100],['2028-02-29',1,45]
+  ])
+  assert.deepEqual(rows.filter(r=>r.kind==='Other').map(r=>[r.due,r.count]),[
+    ['2000-01-31',336],['2028-01-31',1],['2028-02-29',1]
+  ])
+  assert.equal(rows.filter(r=>r.kind==='SIPs').length,1)
+})
+
+test('Card balances use posted activity and configured days only, separately from scheduled totals',()=>{
+  const card=asset('Credit card',200,{info:{payment:31}})
+  const data=workspace(null,[asset('Credit card',40),card,asset('Credit card',-20),
+    asset('Credit card',50,{info:{payment:29}}),asset('Credit card',0)
+  ],[item('2028-02-07',75)],[tx(card,'expense',40,'2028-01-31'),tx(card,'transferIn',200,'2028-02-01')])
+  const {cards,rows,total}=upcomingPayments(data,'AED','2028-01-31')
+  assert.deepEqual(cards.map(r=>[r.due,r.amount]),[['2028-01-31',240],['2028-02-29',50],[null,40]])
+  assert.equal(rows.length,1)
+  assert.equal(total,75)
+  assert.equal(upcomingPayments(data,'AED','2028-02-01').cards.find(r=>r.id===card.id).amount,40)
+})
+
+test('Missing FX prevents partial payment totals without hiding original amounts or mixing credit balances',()=>{
+  const data=workspace(null,[asset('Credit card',5,{currency:'USD'}),
+    asset('Fund',0,{currency:'INR',sips:[{status:'Active',start:'2026-01-31',amount:105.25}]})
+  ],[item('2026-12-29',2)])
+  const pending=upcomingPayments(data,'AED','2026-12-25')
+  assert.deepEqual(pending.missing,['INR','USD'])
+  assert.equal(pending.total,null)
+  assert.equal(pending.rows[1].amount,105.25)
+  assert.equal(pending.rows[1].estimated,true)
+  assert.equal(pending.rows[1].value,null)
+  const converted=upcomingPayments(data,'AED','2026-12-25',{rates:{AED:1,INR:20}})
+  assert.equal(converted.total,7.26)
+  assert.equal(converted.cards[0].value,null)
+})
 
 test('Payday projects current liquid funds, honors selected accounts, and excludes payday itself',()=>{
   const bank=asset('Bank',1000)

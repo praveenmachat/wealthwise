@@ -25,6 +25,94 @@ function occurrences(due,through,day){
   return span+Number(monthlyDate(due,day||Number(due.slice(-2)),span)<=through)
 }
 
+// Both calendars use the same outstanding principal, instalments and bills.
+// The payment list groups arrears and then shows each upcoming date separately.
+function scheduledPayments(data,today,through,emit,notes,splitDates=false){
+  const yesterday=isoAfter(today,-1)
+  function monthly(kind,a,due,day,count,amountFor,plan=null){
+    if(!count)return
+    if(!splitDates)return emit(kind,a,due,amountFor(count),count,plan)
+    const overdue=Math.min(count,occurrences(due,yesterday,day))
+    if(overdue)emit(kind,a,due,amountFor(overdue),overdue,plan)
+    // Skip all overdue months in one step, even for old imported schedules.
+    for(let j=overdue;j<count;j++){
+      const date=j?monthlyDate(due,day||Number(due.slice(-2)),j):due
+      emit(kind,a,date,amountFor(j+1)-amountFor(j),1,plan)
+    }
+  }
+  for(const a of data.assets){
+    if(a.kind==='Loan'&&a.value>0){
+      const e=a.emi
+      if(e?.due){
+        const left=Math.max(1,e.left||1),remaining=cents(a.value),regular=cents(e.amount)
+        const count=Math.min(left,occurrences(e.due,through,e.day),Math.ceil(remaining/regular))
+        monthly('EMIs',a,e.due,e.day,count,n=>n===left?remaining:Math.min(remaining,n*regular))
+      }else if(a.agreement?.due&&a.agreement.due<=through){
+        emit('Borrowed',a,a.agreement.due,cents(a.value))
+      }else if(!a.agreement&&!e)notes?.add('Add payments for loans without schedules under Other commitments.')
+    }
+    if(a.kind==='Fund'){
+      for(const [j,p] of (a.sips||[]).entries()){
+        if(p.status!=='Active')continue
+        const due=nextSip(p,today)
+        if(!due){
+          if(!p.end||p.end>=today)notes?.add('Some active SIPs need a payment date in Assets.')
+          continue
+        }
+        const day=p.day||Number(p.start?.slice(-2))
+        const count=occurrences(due,p.end&&p.end<through?p.end:through,day)
+        if(count&&!p.due)notes?.add('Some SIP dates are estimated from their start date. Check the reminders in Assets.')
+        monthly('SIPs',a,due,day,count,n=>cents(p.amount)*n,j)
+      }
+    }
+  }
+  for(const item of data.budget?.items||[]){
+    if(item.paid||!item.due||item.due>through)continue
+    if(item.repeat==='monthly'){
+      monthly('Other',item,item.due,item.day,occurrences(item.due,through,item.day),n=>cents(item.amount)*n)
+    }else emit('Other',item,item.due,cents(item.amount))
+  }
+}
+
+const byDate=(a,b)=>(a.due||'9999').localeCompare(b.due||'9999')
+
+export function upcomingPayments(data,code,today,fx=null){
+  const through=isoAfter(today,29),rows=[],cards=[],missing=new Set()
+  let total=0
+  function add(kind,a,due,amount,count=1,plan=null){
+    if(!(amount>0))return
+    const {currency,name,id}=a
+    let value=amount
+    if(currency!==code){
+      const from=fx?.rates?.[currency],to=fx?.rates?.[code]
+      value=from>0&&to>0?Math.round(amount*to/from):null
+      if(value===null)missing.add(currency)
+    }
+    const row={kind,id,name,due,currency,amount:amount/100,value:value===null?null:value/100,plan,count}
+    if(kind==='SIPs'&&!a.sips[plan].due)row.estimated=true
+    if(kind==='Cards')cards.push(row)
+    else{
+      rows.push(row)
+      total=total===null||value===null?null:total+value
+    }
+  }
+  scheduledPayments(data,today,through,add,null,true)
+  // A card balance is not necessarily the amount on the next statement.
+  // Keep it separate from dated amounts and never guess an unset due day.
+  const posted={...data,transactions:data.transactions.filter(t=>t.date<=today)}
+  for(const a of data.assets){
+    if(a.kind!=='Credit card')continue
+    const day=a.info?.payment
+    let due=null
+    if(Number.isInteger(day)&&day>=1&&day<=31){
+      due=monthlyDate(today,day,0)
+      if(due<today)due=monthlyDate(today,day,1)
+    }
+    add('Cards',a,due,cents(balance(posted,a)))
+  }
+  return {through,rows:rows.sort(byDate),cards:cards.sort(byDate),missing:[...missing],total:total===null?null:total/100}
+}
+
 export function projectPayday(data,code,today,fx=null){
   const budget=data.budget||{},date=budget.date
   const days=date&&date>today?(Date.parse(date)-Date.parse(today))/dayMs:0
@@ -65,40 +153,8 @@ export function projectPayday(data,code,today,fx=null){
       // Reserve the full positive amount owed once, regardless of statement date.
       if(debt>0)reserve('Cards',a,null,debt)
     }
-    if(a.kind==='Loan'&&a.value>0){
-      const e=a.emi
-      if(e?.due){
-        const left=Math.max(1,e.left||1)
-        let count=Math.min(left,occurrences(e.due,through,e.day))
-        if(count){
-          const remaining=cents(a.value),regular=cents(e.amount)
-          count=Math.min(count,Math.ceil(remaining/regular))
-          const amount=count===left?remaining:Math.min(remaining,count*regular)
-          reserve('EMIs',a,e.due,amount,count)
-        }
-      }else if(a.agreement?.due&&a.agreement.due<=through){
-        reserve('Borrowed',a,a.agreement.due,cents(a.value))
-      }else if(!a.agreement&&!e)notes.add('Add payments for loans without schedules under Other commitments.')
-    }
-    if(a.kind==='Fund'){
-      for(const [j,p] of (a.sips||[]).entries()){
-        if(p.status!=='Active')continue
-        const due=nextSip(p,today)
-        if(!due){
-          if(!p.end||p.end>=today)notes.add('Some active SIPs need a payment date in Assets.')
-          continue
-        }
-        const count=occurrences(due,p.end&&p.end<through?p.end:through,p.day||Number(p.start?.slice(-2)))
-        if(count&&!p.due)notes.add('Some SIP dates are estimated from their start date. Check the reminders in Assets.')
-        reserve('SIPs',a,due,cents(p.amount)*count,count,j)
-      }
-    }
   }
-  for(const item of budget.items||[]){
-    if(item.paid||item.due>through)continue
-    const count=item.repeat==='monthly'?occurrences(item.due,through,item.day):1
-    reserve('Other',item,item.due,cents(item.amount)*count,count)
-  }
+  scheduledPayments(data,today,through,reserve,notes)
   for(const t of posted.transactions){
     if(t.date!==today||t.type!=='expense'||t.agreementId)continue
     if(!t.assetId)notes.add('Some expenses today have no account link. They do not reduce this budget.')
@@ -111,7 +167,7 @@ export function projectPayday(data,code,today,fx=null){
   if(rows.some(r=>r.due&&['EMIs','SIPs','Other'].includes(r.kind)&&posted.transactions.some(t=>
     t.type==='expense'&&included.has(t.assetId)&&t.currency===r.currency&&Math.abs(Date.parse(t.date)-Date.parse(r.due))<=7*dayMs&&cents(t.amount)===cents(r.amount/r.count))))
     notes.add('A recorded debit may match a reserve. Confirm paid items to avoid counting them twice.')
-  rows.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999'))
+  rows.sort(byDate)
   const ready=!!days&&!!wallets.length&&!missing.size
   const left=liquid-reserved,available=Math.max(0,left)
   // Reconstruct the daily target before today's posted spending for the pace alert.

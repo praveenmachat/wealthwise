@@ -309,46 +309,70 @@ main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
 .entries>.line:first-child{flex-wrap:wrap;gap:4px 12px;margin-bottom:12px}
 .entries>.line:first-child>.line{gap:6px;margin-left:auto}
 .entries>.line .textbtn{font-size:13px}
-.payday{margin-bottom:var(--gap);overflow-wrap:anywhere}
-.payday .line{flex-wrap:wrap;gap:6px 14px}
-.payHead small{margin-top:4px}
-.payPrompt{margin:14px 0 4px;font-size:14px}
-.payNumbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
-.payNumbers>div{padding:14px 18px;border-radius:14px;background:#f5f8f6}
-.payNumbers>div:first-child{background:#e1f5eb;color:#075846}
-.payNumbers>div:first-child small{color:#156550;font-weight:700}
-.payNumbers strong{display:block;font-size:clamp(18px,2vw,26px);letter-spacing:-.03em}
-.pace{display:flex;gap:9px 15px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted);--tone:#09684a;--tint:#e1f5eb}
-.pace.near{--tone:#8d4908;--tint:#fff1d8}
-.pace.over{--tone:#a12925;--tint:#ffe9e6}
-.pace b{color:var(--tone);background:var(--tint);border-radius:20px;padding:5px 11px}
-.paceTrack{height:7px;flex:1;min-width:105px;background:#e9eeeb;border-radius:6px}
-.paceTrack span{display:block;height:100%;background:var(--tone);border-radius:6px}
-.payLinks{margin:8px 0}
-.payDetails{border-top:1px solid var(--border);font-size:14px}
-.payDetails summary{cursor:pointer;font-weight:750;padding:14px 0 2px;color:var(--ink)}
-.payDetails>small,.payDetails>p,.payday>.warn,.payNote{margin-top:10px}
-.payNote{color:#884307}
-.wallets{border:1px solid var(--border);border-radius:12px;min-width:0;margin:0;padding:10px 14px}
-.wallets legend,.commitment{font-size:14px;font-weight:700}
-.wallets .check{min-height:36px}
-.wallets small{margin-top:8px}
-#payPreview:empty{display:none}
-#payPreview .payNumbers{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
-#payPreview .payNumbers>div{padding:10px}
-#payPreview .payNumbers strong{font-size:18px}
-#payPreview .payNumbers>div:first-child{grid-column:1/-1}
-#paydayForm button:disabled{opacity:.6;cursor:default}
+.monthlyTotals.withRemaining{grid-template-columns:repeat(3,minmax(0,1fr))}
+.monthlyTotals .remaining{background:#f7f8fe;color:#383768}
+.monthlyTotals .remaining:hover{background:#f0f0fc}
+.monthlyTotals .deficit strong{color:#a52e26}
+@media(min-width:691px) and (max-width:1090px){
+ .withRemaining button{display:grid;grid-template-columns:auto 1fr;column-gap:10px;row-gap:0}
+ .withRemaining .symbol{grid-row:1/3}
+ .withRemaining strong{grid-column:2;text-align:left;margin:0}
+}
+@media(max-width:690px){
+ .monthlyTotals.withRemaining{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .monthlyTotals .remaining{grid-column:1/-1;border-top:1px solid var(--border);border-left:none;display:flex;gap:6px}
+ .monthlyTotals .remaining strong{margin-left:auto;text-align:right}
+}
+.flowColumns{display:grid;grid-template-columns:minmax(0,0.88fr) minmax(0,1.42fr);gap:var(--gap);align-items:start}
+.upcoming{overflow-wrap:anywhere}
+.upcoming>.line{flex-wrap:wrap;gap:2px 10px}
+.upcoming .textbtn{font-size:13px}
+.paymentTotal{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 12px;margin:10px 0 6px;padding:11px 13px;background:#eff6f2;border-radius:11px;color:var(--ink)}
+.paymentTotal small{color:#40605a;font-weight:600}
+.paymentTotal strong{letter-spacing:-.02em;font-size:16px}
+.paymentList>p{padding:16px 0 10px;font-size:14px}
+.paymentRow{display:flex;align-items:center;text-align:left;width:100%;gap:11px;min-width:0;padding:13px 0;border-bottom:1px solid #edf1ee;font-size:14px;font-weight:700}
+button.paymentRow:hover{background:#f5f9f6}
+.paymentName{flex:1;min-width:0}
+.paymentRow small{font-size:12px;margin-top:3px}
+.paymentAmount{flex:none;text-align:right;max-width:42%;letter-spacing:-.015em}
+.paymentDate{display:grid;place-items:center;width:41px;min-height:45px;flex:none;text-align:center;font-size:11px;font-weight:700;color:var(--green);background:#e7f5ee;border-radius:11px;line-height:1.2}
+.paymentDate b{display:block;font-size:16px}
+.paymentRow.late .paymentDate{background:#fcece2;color:#a03920}
+.paymentRow.late .paymentName small{color:#a03920}
+.upcoming summary{font-weight:700;color:var(--green);font-size:13px;padding:13px 0;cursor:pointer}
+.upcoming summary:focus-visible{outline:2px solid var(--green)}
+.upcoming details:last-child:not([open]) summary{padding-bottom:0}
+.paymentMore+.cardBalances{border-top:1px solid var(--border)}
+.paymentPreview{margin-bottom:var(--gap)}
+@media(min-width:901px){
+ .paymentPreview .paymentList{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr))}
+ .paymentPreview .paymentRow{border-bottom:0;padding:7px 14px;align-items:center;gap:9px}
+ .paymentPreview .paymentRow:first-child{padding-left:0}
+ .paymentPreview .paymentRow:last-child{padding-right:0}
+ .paymentPreview .paymentRow+.paymentRow{border-left:1px solid var(--border)}
+}
+@media(max-width:1050px){
+ .flowColumns .paymentRow{font-size:13px;gap:8px}
+ .entries .filters select{max-width:150px}
+}
+@media(max-width:900px){
+ .flowColumns{grid-template-columns:minmax(0,1fr)}
+ .paymentRow{font-size:13px;gap:9px;padding:10px 0}
+ .paymentDate{width:36px;min-height:41px}
+}
+@media(max-width:480px){
+ .upcoming>.line{align-items:center}
+ .upcoming .textbtn{min-height:30px;font-size:12px}
+ .paymentTotal{padding:9px 10px}
+ .paymentTotal strong{font-size:14px}
+ .paymentTotal small{font-size:12px}
+ .entries .filters select{max-width:114px}
+}
+.commitment{font-size:14px;font-weight:700}
 .commitment{border-top:1px solid var(--border);padding-top:10px}
 .commitment .line{flex-wrap:wrap;gap:4px 14px}
 @media(max-width:650px){
- .payNumbers{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
- .payNumbers>div{padding:12px}
- .payNumbers>div:first-child{grid-column:1/-1}
- .payNumbers>div:first-child strong{font-size:24px}
- .payHead button{min-height:40px;padding:9px 12px;font-size:13px}
- .payLinks .textbtn{min-height:32px}
- .paceTrack{flex-basis:100%}
  .entries>.line:first-child>.line{gap:4px}
  .entries>.line:first-child .textbtn{white-space:nowrap;font-size:12px}
 }

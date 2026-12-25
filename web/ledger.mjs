@@ -77,6 +77,15 @@ export function balance(data, asset) {
   return (liabilities.includes(asset.kind) ? -value : value) / 100 || 0
 }
 
+// Classify cash flow without changing the agreement, the bank posting or its type.
+export function cashFlowType(tx) {
+  if(tx.type==='lend')return 'expense'
+  if(tx.type==='collect')return 'income'
+  // Writing off a loan does not spend the original principal again.
+  if(tx.type==='expense'&&tx.agreementId&&!tx.assetId&&tx.category==='Bad debt')return 'writeOff'
+  return tx.type
+}
+
 export function totals(data, code, month) {
   currency(code)
   check(typeof month === 'string' && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(month), 'Select a valid month.')
@@ -90,8 +99,9 @@ export function totals(data, code, month) {
     const position = positions.get(tx.assetId)
     if (position?.linked) position.value = add(position.value, delta(tx))
     if (tx.date.slice(0, 7) !== month) continue
-    if (tx.type === 'income') income = add(income, cents(tx.amount))
-    else if(tx.type==='expense') expense = add(expense, cents(tx.amount))
+    const type = cashFlowType(tx)
+    if (type === 'income') income = add(income, cents(tx.amount))
+    else if (type === 'expense') expense = add(expense, cents(tx.amount))
   }
   // An overdrawn bank account is debt. A card credit is an asset.
   for (const { value } of positions.values()) {
