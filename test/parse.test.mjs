@@ -195,3 +195,26 @@ test('single bank credit with transaction details reads the date and masked digi
   assert.equal(draft.date, '2026-12-19')
   assert.equal(draft.last4, '1234')
 })
+
+
+test('abbreviated credit limits are excluded from purchase amounts, not treated as cash balances', () => {
+  const message = 'Purchase of AED 42.50 with Credit Card ending 1234 at SAMPLE MARKET, DUBAI.'
+  for (const label of ['Avl Cr. Limit', 'Avl Cr Limit', 'Avail. Cr. Limit', 'Available Cr. Limit', 'Cr. Limit']) {
+    const parsed = read(message + ' ' + label + ' is AED 8,500.25', 'sms')
+    assert.deepEqual(parsed, {
+      type: 'expense', amount: 42.50, currency: 'AED', date: '2026-12-20',
+      title: 'SAMPLE MARKET', category: 'Other expense', confidence: 'review',
+      warnings: ['No date found. Confirm the suggested date.'], balance: null, last4: '1234'
+    }, label)
+  }
+  const dated = read(message + ' On 19/12/2026. Avl Cr. Limit: AED 8,500.25', 'sms')
+  assert.equal(dated.confidence, 'high')
+  assert.equal(dated.amount, 42.50)
+  assert.equal(dated.date, '2026-12-19')
+  const missing = read('Purchase with Credit Card ending 1234 at SAMPLE MARKET. Avl Cr. Limit is AED 8,500.25', 'sms')
+  assert.equal(missing.amount, null)
+  assert.equal(missing.balance, null)
+  const ambiguous = read('Paid AED 42.50 and USD 50 at SAMPLE MARKET on 19/12/2026. Avl Cr. Limit is AED 8,500.25', 'sms')
+  assert.equal(ambiguous.amount, null)
+  assert.equal(ambiguous.confidence, 'review')
+})

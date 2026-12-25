@@ -1,4 +1,4 @@
-const cacheName='wealthwise-private-35'
+const cacheName='wealthwise-private-36'
 const files=['/','/style.css','/mark.svg','/app.mjs','/entry.mjs','/views.mjs','/payday.mjs','/help.mjs','/icons.mjs','/ledger.mjs','/parse.mjs','/ocr.mjs','/asset-scan.mjs','/manifest.webmanifest','/icon-192.png','/icon-512.png']
 self.addEventListener('install', e=>e.waitUntil((async()=>{
   const c=await caches.open(cacheName)
