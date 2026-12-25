@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { parseHTML } from 'linkedom'
 import { parseAlert } from '../web/parse.mjs'
-import { warningsFor, sipHint, sipChoices } from '../web/ledger.mjs'
+import { defaultMethodId, warningsFor, sipHint, sipChoices } from '../web/ledger.mjs'
 
 // Strict address syntax also prevents additional search expressions in the query.
 export function selectedSenders(values) {
@@ -78,8 +78,10 @@ export function ingest(data, connection, mail) {
     warnings.push('Check the alert before recording this transaction.')
   const matches = last4 ? data.assets.filter(a => ['Bank', 'Credit card'].includes(a.kind)
     && (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency === currency) : []
-  const assetId = matches.length === 1 ? matches[0].id : null
+  const account = matches.length === 1 && !matches[0].inactive ? matches[0] : null
+  const assetId = account?.id ?? null
   if (matches.length > 1) warnings.push('Multiple accounts match this alert. Choose the correct account.')
+  if (matches.length === 1 && !account) warnings.push('This account is inactive. Choose an active account.')
   if (last4 && !assetId && data.assets.some(a => (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency !== currency))
     warnings.push('Check the account currency.')
   if (date && Date.parse(today) - Date.parse(date) > 7 * 86400000)
@@ -95,7 +97,8 @@ export function ingest(data, connection, mail) {
     warnings.push('Possible SIP debit. Match the investment before saving.')
   }
   if (connection.auto && alert.confidence === 'high' && !warnings.length && type && amount > 0 && date) {
-    data.transactions.unshift({ ...item, type, title, category, amount, date, currency })
+    const methodId = defaultMethodId(data, account)
+    data.transactions.unshift({ ...item, type, title, category, amount, date, currency, ...(methodId ? {methodId} : {}) })
     return 'posted'
   }
   data.reviews.unshift({ ...alert, ...item, confidence: 'review' })

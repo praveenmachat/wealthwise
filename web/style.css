@@ -135,6 +135,22 @@ input[type=date]{min-height:46px;appearance:none}
 textarea{resize:vertical;line-height:1.6}
 .pair{gap:13px;align-items:flex-start}
 .pair>*{flex:1}
+#entryForm{gap:12px}
+#entryForm .entryAmount>label:last-child{flex:0 0 30%}
+.entryAccount{min-width:0}
+.linkedCurrency{appearance:none;background:#f1f6f3;color:var(--ink);text-align:center;pointer-events:none}
+.methodLine{position:relative;display:flex;flex-direction:row;align-items:center;gap:8px;min-height:40px;padding:4px 1px;border-radius:7px;cursor:pointer;color:var(--muted);font-weight:550}
+.methodLine strong{flex:1;min-width:0;color:var(--ink);text-align:right;overflow-wrap:anywhere}
+.methodAction,.entryOptions summary{color:var(--green);font-weight:750}
+.methodLine select{position:absolute;inset:0;opacity:0;height:100%;cursor:pointer}
+.methodLine:focus-within{outline:2px solid var(--green);outline-offset:2px}
+.methodLine:hover .methodAction{text-decoration:underline}
+.currencyNote{color:#884307}
+.entryOptions summary{cursor:pointer;line-height:36px;font-size:14px}
+.entryOptions summary:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.entryOptions[open] summary{margin-bottom:5px}
+@media(max-width:375px){.methodLine{font-size:12px;gap:6px}}
+
 .depositFields{align-items:flex-end}.depositFields>*{min-width:0}
 .grow small.depositDetail{white-space:normal}
 .check{flex-direction:row;align-items:center;gap:11px;cursor:pointer}

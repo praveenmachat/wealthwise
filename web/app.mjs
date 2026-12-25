@@ -1,5 +1,6 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
 import {budgetDate,esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
@@ -347,6 +348,7 @@ function chooseCategory(form,value){
   form.elements.category.innerHTML=categoryOptions(form.elements.type.value||'expense',value)
   form.dataset.category=form.elements.category.value
   categoryPanel(form,false)
+  syncEntryTitle(form)
   form.elements.category.focus({preventScroll:true})
 }
 async function addCategory(){
@@ -379,25 +381,30 @@ async function addCategory(){
     categoryError(e.message)
   }
 }
-const accounts=(code,selected)=>[['','No account · Cash flow only'],...s.data.assets.filter(a=>(!a.inactive||selected===a.id)&&a.currency===code&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+(a.last4?' · '+a.last4:'')])]
 function entryForm(t={},review=false){
-  const editing=t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
-  const account=t.assetId||matchAsset(s.data,t)?.id||''
+  const editing=!!t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
+  const account=initialAccount(s.data,t,editing)
   const key=editing?t.id:id()
-  const date=t.date||((t.source||s.month===today().slice(0,7))?today():s.month+'-01')
+  const date=t.date||today()
   const warnings=[...new Set(t.warnings||[])]
   const possible=sipChoices(s.data,t)
   if(t.sipCandidate||sipHint(t)||possible.length)warnings.push('Possible SIP. Choose Investment to confirm.'+(possible.length?' Suggested funds · '+possible.map(({a})=>a.name).join(', '):''))
   if(t.last4&&!account)warnings.push('No unique match for ••'+t.last4+'. Choose an account or save to cash flow only.')
+  else if(t.assetId&&!account)warnings.push('The linked account is unavailable. Check the currency and select an active account.')
   const itemType=t.type||(!t.source?'expense':'')
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
     <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
       ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id)||(!editing||t.assetId)&&['investment','redemption'].includes(r.id)&&(!editing||(t.type==='expense'?r.id==='investment':r.id==='redemption')))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name])],itemType)}
-      ${select('typeId','Custom transaction type',[['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===kind&&(!m.inactive||m.id===t.typeId)).map(m=>[m.id,m.name])],t.typeId)}
-      ${select('methodId','Payment method',[['','Unspecified'],...catalog(s.data,'methods').filter(m=>!m.inactive||m.id===t.methodId).map(m=>[m.id,m.name])],t.methodId)}
-      <div class="pair">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
-      ${input('title','Description',t.title??'','required maxlength="120" placeholder="Merchant or source"')}
+      <div class="pair entryAmount">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
+      <div class="entryAccount">
+        ${select('assetId','Account',entryAccounts(s.data,editing?account:null),account)}
+        <label class="methodLine">
+          <span>Payment method</span><strong class="methodValue" aria-live="polite"></strong><span class="methodAction"></span>
+          <select name="methodId" aria-label="Payment method"></select>
+        </label>
+        <small class="currencyNote" role="status" hidden></small>
+      </div>
       <div class="pair"><label>Category<select name="category">${categoryOptions(kind,t.category)}</select></label>${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
       <div id="newCategory" role="group" aria-labelledby="newCategoryLabel" hidden>
         <label for="newCategoryName" id="newCategoryLabel">New category</label>
@@ -405,16 +412,20 @@ function entryForm(t={},review=false){
         <small id="newCategoryError" role="alert" hidden></small>
         <div class="pair">${btn('Add category','addCategory','secondary')}${btn('Cancel','cancelCategory','textbtn')}</div>
       </div>
-      ${select('assetId','Account',accounts(code,account),account)}
-      <small>Only linked transactions change your account balance.</small>
+      ${input('title','Description',t.title??'','maxlength="120" placeholder="Use category or enter a description"')}
+      <details class="entryOptions" ${t.typeId?'open':''}>
+        <summary>More options</summary>
+        ${select('typeId','Custom transaction type',[['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===kind&&(!m.inactive||m.id===t.typeId)).map(m=>[m.id,m.name])],t.typeId)}
+      </details>
       <div class="warn" id="confirm" hidden></div>
       ${btn('Save transaction')}
       ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):''}
     </form>`,async f=>{
       if(addingCategory($('#entryForm')))return categoryError('Add this category or cancel before saving the transaction.')
-      const item={id:key,title:f.title,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),...(f.methodId?{methodId:f.methodId}:{}),currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
-      const reportedBalance=code===item.currency?t.balance??null:null
+      const item={id:key,title:f.title.trim()||f.category,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),methodId:f.methodId,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
+      const reportedBalance=code===item.currency&&(!account||account===item.assetId)?t.balance??null:null
       const warnings=warningsFor(s.data,item,reportedBalance)
+      if(t.amount&&t.currency&&t.currency!==item.currency)warnings.push('Currency changed from '+t.currency+' to '+item.currency+'. Verify the amount in '+item.currency+'.')
       if(warnings.length&&!f.confirm){
         const el=$('#confirm')
         el.innerHTML=warnings.map(esc).join('<br>')+'<label class="check"><input type="checkbox" name="confirm" required> I checked the details. Save anyway.</label>';el.hidden=false
@@ -423,6 +434,7 @@ function entryForm(t={},review=false){
       await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance})
     })
   const form=$('#entryForm')
+  bindEntry(form,s.data,t,editing,account)
   form.elements.type.required=true
   form.elements.type.onchange=()=>{
     const kind=form.elements.type.value
@@ -718,7 +730,6 @@ document.addEventListener('change',e=>{
   }
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
-    if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')
     if(el.name==='type'&&el.value==='transfer')return transferForm()
     if(el.name==='type')fields.typeId.innerHTML=options([['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===el.value&&!m.inactive).map(m=>[m.id,m.name])])
     if(el.name==='type'&&['lend','borrow','collect','repay'].includes(el.value)){
@@ -736,10 +747,11 @@ document.addEventListener('change',e=>{
       el.form.dataset.category=fields.category.value
       // Keep a half-typed name when the type is corrected first.
       if(adding){fields.category.selectedIndex=fields.category.options.length-1;categoryPanel(el.form,true)}
+      else syncEntryTitle(el.form)
     }
     if(el.name==='category'){
       if(addingCategory(el.form))categoryPanel(el.form,true)
-      else{el.form.dataset.category=el.value;categoryPanel(el.form,false)}
+      else{el.form.dataset.category=el.value;categoryPanel(el.form,false);syncEntryTitle(el.form)}
     }
   }
 })
@@ -881,6 +893,8 @@ function bankForm(kind,a){
     ${input('bank','Bank name',b.bank)}${input('holder','Account holder',b.holder)}
     ${bank?select('accountType','Account type',['','Savings','Current','NRE','NRO','Salary','Other'],b.accountType):''}
     ${select('currency','Currency',linked?[a.currency]:currencies,a?.currency||s.currency)}
+    ${select('defaultMethodId','Default payment method',methodChoices(s.data,b.defaultMethodId,'Automatic'),b.defaultMethodId||'')}
+    <small id="methodDefaultHint"></small>
     ${bank?`<small>Full identifiers are optional and stored with your ledger. Use only the last four digits if preferred.</small>
       ${input('number','Account number',b.number,'maxlength="40"')}${input('iban','IBAN',b.iban)}${input('ifsc','IFSC',b.ifsc)}`:''}
     ${input('last4',bank?'Account last 4 digits':'Card last 4 digits',a?.last4,digits)}
@@ -895,12 +909,24 @@ function bankForm(kind,a){
     ${input('remarks','Remarks',a?.remarks,'maxlength="250"')}${statusField(a)}
     ${btn('Save account')}${linked?'<small>Linked records prevent deletion. Inactive accounts keep their history and balances.</small>':a?erase('masterDelete',a.id,'Delete unused account').replace('data-id=', 'data-group="'+kind+'" data-id='):''}</form>`,async f=>{
       const {status,...rest}=f
+      if(rest.defaultMethodId===b.defaultMethodId)delete rest.defaultMethodId
       for(const k of ['current','limit','billing','payment','value'])rest[k]=rest[k]?Number(rest[k]):null
       const action={...rest,op:'account',id:a?.id||id(),kind,inactive:status==='Inactive'}
       const next=apply(s.data,action)
       if(rest.current!=null&&!confirm('Set opening amount to '+f.currency+' '+money(next.assets.find(x=>x.id===a.id).value,f.currency)+' to reconcile?'))return
       await masterSave(kind,action)
     })
+  const debit=inside.querySelector('[name="debitLast4"]')
+  const method=inside.querySelector('[name="defaultMethodId"]')
+  const hint=()=>{
+    const automatic=defaultMethodId(s.data,{kind,debitLast4:debit?.value.length===4?debit.value:''})
+    const selected=catalog(s.data,'methods').find(m=>m.id===method.value)
+    const fallback=automatic?'Automatic uses '+masterName(s.data,'methods',automatic)+'.':'Automatic leaves the method unspecified.'
+    $('#methodDefaultHint').textContent=selected?.inactive?'This method is inactive. '+fallback:selected?'You can change the method on individual transactions.':fallback
+  }
+  debit?.addEventListener('input',hint)
+  method.addEventListener('change',hint)
+  hint()
 }
 function preferences(){
   modal('Currency preferences',`<form>${backMaster()}${select('currency','Default display currency',currencies,s.data.preferredCurrency||s.currency)}

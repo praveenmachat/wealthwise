@@ -118,6 +118,17 @@ export function matchAsset(data, alert) {
   return matches.length === 1 ? matches[0] : null
 }
 
+// Store method IDs, not display names. Renaming a method must not break its default.
+export function defaultMethodId(data, account) {
+  if (!account || account.inactive || !accounts.includes(account.kind)) return ''
+  const methods = catalog(data, 'methods')
+  const active = id => id && methods.some(m => m.id === id && !m.inactive)
+  const configured = account.info?.defaultMethodId
+  if (active(configured)) return configured
+  const inferred = account.kind === 'Bank' ? (account.debitLast4 ? 'Debit card' : '') : account.kind
+  return active(inferred) ? inferred : ''
+}
+
 export function warningsFor(data, item, reportedBalance = null) {
   const warnings = []
   if (data.transactions.some(t => t.id !== item.id && t.date === item.date && (t.type===item.type||t.type==='investment'&&item.type==='expense'||t.type==='redemption'&&item.type==='income')
@@ -283,17 +294,26 @@ function transactionRecord(data, input) {
   check(['gmail', 'manual', 'sms', 'image'].includes(input.source), 'Invalid transaction source.')
   check(validDate(input.date), 'Enter a valid calendar date.')
   check(cents(input.amount) > 0, 'Enter a transaction amount greater than zero.')
+  const existing = data.transactions.find(t => t.id === id)
+  const account = assetId && data.assets.find(a => a.id === assetId)
   if (assetId) {
-    const account = data.assets.find(a => a.id === assetId)
     check(account && accounts.includes(account.kind), 'Select a bank, cash account or credit card.')
+    check(!account.inactive || existing?.assetId === assetId, 'Select an active account.')
     check(account.currency === code, 'The transaction and account currencies must match.')
   }
   const refs={}
-  for(const [k,g] of [['typeId','types'],['methodId','methods']]){
-    if(!input[k])continue
-    const row=catalog(data,g).find(m=>m.id===input[k])
-    check(row&&(k!=='typeId'||row.basis===input.type),'Invalid transaction type or payment method.')
-    refs[k]=row.id
+  if(input.typeId){
+    const row=catalog(data,'types').find(m=>m.id===input.typeId)
+    check(row&&row.basis===input.type,'Invalid transaction type or payment method.')
+    refs.typeId=row.id
+  }
+  // Empty means intentionally unspecified. Older clients may omit the field.
+  const methodId=input.methodId!==undefined ? input.methodId :
+    existing ? existing.methodId : defaultMethodId(data,account)
+  if(methodId){
+    const row=catalog(data,'methods').find(m=>m.id===methodId)
+    check(row&&(!row.inactive||existing?.methodId===methodId),'Invalid transaction type or payment method.')
+    refs.methodId=row.id
   }
   return { ...refs,id, type: input.type, title: label(input.title, 'title'), category: label(input.category, 'category', 60),
     amount: input.amount, date: input.date, currency: code, assetId, source: input.source }
@@ -423,7 +443,11 @@ export function apply(data, action) {
     const item = transactionRecord(data, action.item)
     const review = action.reviewId == null ? null : uuid(action.reviewId)
     const reviews = review ? remove(data.reviews, review) : data.reviews
-    const reported = action.reportedBalance ?? (review && data.reviews.find(r => r.id === review)?.balance)
+    const pending = review && data.reviews.find(r => r.id === review)
+    // A balance in the original alert only describes that account and currency.
+    const sameAccount = !pending?.assetId || pending.assetId === item.assetId
+    const sameCurrency = !pending?.currency || pending.currency === item.currency
+    const reported = action.reportedBalance ?? (sameAccount && sameCurrency ? pending?.balance : null)
     const warnings = warningsFor(data, item, reported)
     check(!warnings.length || action.confirmed === true, warnings.join(' '))
     return { ...data, reviews, transactions: upsert(data.transactions, item) }
@@ -502,6 +526,7 @@ function master(d,f){
   let masters=d.masters||[]
   if(f.remove){
     check(old&&!old.core,'Built-in records are protected.')
+    if(g==='methods')check(!d.assets.some(a=>a.info?.defaultMethodId===key),'This method is an account default. Change it in Master Data first.')
     const used=g==='assets'?d.assets.some(a=>a.categoryId===key):category?rows.some(match)||list.some(child):
       g==='people'?d.assets.some(a=>a.agreement&&a.name===old.name):rows.some(t=>t.methodId===key||t.typeId===key)
     check(!used,'This record is in use. Deactivate it instead.')
@@ -544,10 +569,16 @@ function master(d,f){
   return category?rename(next):next
 }
 function accountDetails(d,f){
-  fields(f,['op','id','kind','name','currency','value','current','last4','debitLast4','remarks','inactive','bank','holder','number','iban','ifsc','accountType','senders','limit','billing','payment'])
+  fields(f,['op','id','kind','name','currency','value','current','last4','debitLast4','remarks','inactive','bank','holder','number','iban','ifsc','accountType','senders','limit','billing','payment','defaultMethodId'])
   const id=uuid(f.id),old=d.assets.find(a=>a.id===id),kind=f.kind
   check(['Bank','Credit card'].includes(kind)&&(!old||old.kind===kind),'Choose a bank or card.')
   const info={}
+  if(f.defaultMethodId===undefined){
+    if(old?.info?.defaultMethodId)info.defaultMethodId=old.info.defaultMethodId
+  }else if(f.defaultMethodId!==''){
+    check(catalog(d,'methods').some(m=>m.id===f.defaultMethodId&&!m.inactive),'Choose an active default payment method.')
+    info.defaultMethodId=f.defaultMethodId
+  }
   for(const k of ['bank','holder','accountType','senders','number','iban','ifsc']){
     if(f[k])info[k]=label(f[k],k,k==='senders'?350:100)
   }
