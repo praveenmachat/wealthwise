@@ -18,7 +18,7 @@ function notify(message){
 }
 function signedOut(reason=''){
   sessionEpoch++;modalSerial++;formSubmit=null
-  s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.filter='';s.tab='home';s.mask=false
+  s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab='home';s.mask=false
   clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
   root.innerHTML=login(reason)
@@ -128,7 +128,7 @@ async function save(action){
   Object.assign(s,row)
   if(action.item){
     if(action.item.date)s.month=action.item.date.slice(0,7)
-    s.q='';s.filter=''
+    s.q='';s.category='';s.filter=''
   }
   sheet.close();draw()
   notify(action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
@@ -549,13 +549,44 @@ async function install(){
 }
 async function click(b){
   const {act,tab,id:key,month}=b.dataset
-  if(tab){s.tab=tab;s.q='';s.filter='';draw();window.scrollTo(0,0);return}
+  if(tab){
+    const {target,filter,category,group,plan,side}=b.dataset
+    s.tab=tab;s.q='';s.filter=filter||'';s.category=category||''
+    if(month)s.month=month
+    draw()
+    window.scrollTo(0,0)
+    let dest
+    if(target==='entries')dest=root.querySelector('.filters')?.closest('section')
+    if(target==='balances')dest=root.querySelector('.stats')
+    if(target==='debts'){
+      const debts=root.querySelectorAll('.assetGroup[data-debt="true"]')
+      for(const el of debts)el.open=true
+      dest=debts[0]||root.querySelector('.stats')
+    }
+    if(target==='group'||target==='finance'){
+      dest=[...root.querySelectorAll('.assetGroup')].find(el=>target==='group'?el.dataset.kind===group:el.dataset.side===side)
+      if(dest)dest.open=true
+      else dest=root.querySelector('#finance')
+    }
+    if(['emi','sip','sipSetup','reviews','agreement'].includes(target)){
+      dest=[...root.querySelectorAll('.callout')].find(el=>el.dataset.act===target&&(!key||el.dataset.id===key)&&(!plan||el.dataset.plan===plan))
+    }
+    if(dest){
+      dest.scrollIntoView({block:'start'})
+      dest.setAttribute('tabindex','-1')
+      dest.focus({preventScroll:true})
+      dest.classList.add('dashDestination')
+      setTimeout(()=>dest.classList.remove('dashDestination'),1800)
+    }
+    return
+  }
   switch(act){
     case 'help':{
       const {openGuide}=await import('./help.mjs')
       openGuide(modal,esc)
       break
     }
+    case 'clearCategory':s.category='';draw();root.querySelector('.filters')?.scrollIntoView({block:'start'});break
     case 'agreement':agreementDetails(s.data.assets.find(a=>a.id===key));break
     case 'lend':case 'borrow':case 'collect':case 'repay':case 'loss':financeForm(act,s.data.assets.find(a=>a.id===key));break
     case 'close':sheet.close();break
@@ -663,7 +694,7 @@ document.addEventListener('change',e=>{
   const el=e.target
   if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
   if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
-  if(el.id==='filter'){s.filter=el.value;draw()}
+  if(el.id==='filter'){s.category='';s.filter=el.value;draw()}
   if(el.form?.id==='assetForm'&&['kind','fundType','currency'].includes(el.name)){
     if(el.name==='kind'&&el.value==='SIP'&&!el.form.elements.schemeCode.value)el.form.elements.currency.value='INR'
     assetHint()

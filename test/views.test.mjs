@@ -31,9 +31,13 @@ test('all three tabs are navigable from empty workspaces and expose install and 
     assert.deepEqual(Array.from(doc.querySelectorAll('nav [data-tab]'), el => el.dataset.tab), ['home', 'assets', 'flow'])
     assert.equal(doc.querySelector('nav [aria-current="page"]').dataset.tab, tab)
     assert.ok(doc.querySelector('button[data-act="install"]'))
-    assert.ok(doc.querySelector(tab === 'assets' ? 'button[data-act="asset"]' : 'button[data-act="entry"]'))
+    if(tab==='home'){
+      for(const act of ['asset','entry','lend','borrow','sms','image','mail'])assert.equal(doc.querySelector('[data-act="'+act+'"]'),null)
+      assert.ok(doc.querySelector('main [data-tab="assets"]'))
+      assert.ok(doc.querySelector('main [data-tab="flow"]'))
+    }else assert.ok(doc.querySelector(tab === 'assets' ? 'button[data-act="asset"]' : 'button[data-act="entry"]'))
     assert.equal(doc.querySelector('[data-act="reviews"]'), null)
-    if (tab !== 'assets') {
+    if (tab === 'flow') {
       for (const action of ['sms', 'image', 'mail']) assert.ok(doc.querySelector('[data-act="' + action + '"]'))
       assert.match(doc.querySelector('[data-act="mail"]').textContent, /connect bank alerts/i)
     }
@@ -41,15 +45,20 @@ test('all three tabs are navigable from empty workspaces and expose install and 
   }
 })
 
-test('dashboard hides net worth and reports six months of activity and newest entries first', () => {
+test('dashboard hides net worth and reports six months of activity with read-only drill-downs', () => {
   const doc = render()
   assert.equal(doc.querySelector('.worth'), null)
   assert.doesNotMatch(doc.body.textContent, /Net worth|2,286\.85/)
   assert.ok(doc.querySelector('[data-act="mask"]'))
   assert.deepEqual(contents(doc, '.metrics b'), ['2,000.00', '88.15'])
-  assert.deepEqual(contents(doc, '.row b'), ['Payday', 'Market'])
-  assert.match(doc.querySelector('[data-act="reviews"]').textContent, /1 Gmail alert needs review/)
-  assert.match(doc.querySelector('[data-act="mail"]').textContent, /Connected/)
+  assert.equal(doc.querySelector('[data-act="entry"],[data-act="asset"],[data-act="lend"],[data-act="borrow"],.imports'),null)
+  assert.equal(doc.querySelector('.spend').dataset.category,'Groceries')
+  assert.equal(doc.querySelector('.legend button').dataset.group,'Bank')
+  assert.equal(doc.querySelector('[data-target="debts"]').dataset.tab,'assets')
+  assert.deepEqual(filtered(state({category:'Groceries',filter:'expense'})).map(x=>x.title),['Market'])
+  assert.deepEqual(contents(render({tab:'flow'}),'#results .row b'),['Payday','Market'])
+  assert.match(doc.querySelector('[data-tab="flow"][data-target="reviews"]').textContent, /1 Gmail alert needs review/)
+  assert.equal(doc.querySelector('[data-act="mail"]'),null)
   assert.equal(shift('2027-01', -1), '2026-12')
   assert.equal(shift('2026-12', 1), '2027-01')
   const months = Array.from(doc.querySelectorAll('[data-act="period"]'))
@@ -167,7 +176,7 @@ test('foreign assets show their original value only when visible and converted',
 })
 
 test('Gmail import mode and failures are visible on mobile and desktop', () => {
-  for(const tab of ['home','flow']){
+  for(const tab of ['flow']){
     for(const [mail,compact,detail] of [
       [{connected:true},'Connected','Connected · Every 15 min'],
       [{connected:true,auto:true},'Auto-save','Auto-save · Every 15 min'],

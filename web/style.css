@@ -253,3 +253,28 @@ dialog:has(.guide){width:min(620px,95vw)}
 @media(max-width:690px){dialog:has(.guide){width:100%}.head{gap:4px}.helpLaunch{padding:0}}
 @media(max-width:420px){.head .actions .tool{display:none}.head .brand{font-size:17px;gap:4px}.head .brand img{width:27px;height:27px}}
 @media(max-width:340px){.head .brand img{display:none}}
+
+.dashTiles,.dashStack{display:grid;gap:var(--gap);min-width:0}
+.dashTiles{grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:var(--gap)}
+.dashTile,.metrics button,.ring{display:block;text-align:left}
+.dashTile span{display:flex;align-items:center;justify-content:space-between;font-size:14px}
+.dashTile strong{display:block;letter-spacing:-.035em;font-size:clamp(19px,2.3vw,30px);margin:8px 0;overflow-wrap:anywhere}
+.dashTile:first-child{background:var(--ink);color:white}
+.dashTile:first-child small{color:#c0ebda}
+.dashLine,.legend button{display:flex;width:100%;align-items:center;text-align:left;gap:8px;overflow-wrap:anywhere}
+.legend button{padding:7px 0;font-weight:500;justify-content:flex-start}
+.dashLine{position:relative;padding:14px 0;border-bottom:1px solid var(--border);font-size:14px}
+.dashLine span:first-child{flex:1;font-weight:550}
+.dashLine svg,.dashTile svg{flex:none}
+.dashLine b{max-width:46%;text-align:right}
+.spendBar{position:absolute;height:3px;bottom:0;left:0;background:#db885e;border-radius:5px}
+.dashTile:hover,.dashLine:hover,.metrics button:hover,.legend button:hover{box-shadow:inset 0 -3px #5ac899}
+.dashDestination{outline:2px solid var(--green);outline-offset:3px}
+main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
+@media(max-width:690px){
+ .dashTiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .dashTile{padding:14px}.dashTile:last-child{grid-column:1/-1}
+ .dashTile strong{font-size:17px}.dashTile span{font-size:13px}
+ .title:has(+ .dashTiles){flex-direction:row;align-items:center;flex-wrap:wrap}
+ .title:has(+ .dashTiles)>.line{width:auto}
+}
