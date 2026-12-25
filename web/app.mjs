@@ -551,6 +551,11 @@ async function click(b){
   const {act,tab,id:key,month}=b.dataset
   if(tab){s.tab=tab;s.q='';s.filter='';draw();window.scrollTo(0,0);return}
   switch(act){
+    case 'help':{
+      const {openGuide}=await import('./help.mjs')
+      openGuide(modal,esc)
+      break
+    }
     case 'agreement':agreementDetails(s.data.assets.find(a=>a.id===key));break
     case 'lend':case 'borrow':case 'collect':case 'repay':case 'loss':financeForm(act,s.data.assets.find(a=>a.id===key));break
     case 'close':sheet.close();break
@@ -619,7 +624,7 @@ async function click(b){
       box.value=[...new Set([box.value,...s.data.assets.filter(a=>!a.inactive).map(a=>a.info?.senders||'')].join(',').split(/[,;\s]+/).filter(Boolean))].join('\n');break
     }
     case 'profile':
-      modal('Settings',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Master Data','master')}${btn('Manage Gmail','mail','secondary')}${btn('Profile & security','security','secondary')}${btn('Export ledger backup','exportLedger','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
+      modal('Settings',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Master Data','master')}${btn('Help & user guide','help','secondary')}${btn('Manage Gmail','mail','secondary')}${btn('Profile & security','security','secondary')}${btn('Export ledger backup','exportLedger','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
     case 'logout':await api('login',{});signedOut();sessionChannel?.postMessage({signedOut:true});break
   }
 }
@@ -729,6 +734,7 @@ try{
   signedOut(query.get('login')==='error'?'Sign-in failed. Select your verified Google account and try again.':e.status===401?'':e.message)
   if(query.get('login')==='error')sessionChannel?.postMessage({signedOut:true})
 }
+if(query.get('action')==='help'&&!sheet.open)await run(()=>click({dataset:{act:'help'}}))
 
 
 function agreementDetails(a){

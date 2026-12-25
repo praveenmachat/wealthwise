@@ -1,0 +1,19 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {articles,searchGuide} from '../web/help.mjs'
+test('Every topic has usable steps and a searchable title',()=>{
+  assert.equal(new Set(articles.map(a=>a.title)).size,articles.length)
+  for(const a of articles){
+    assert.ok(a.group&&a.steps.length>=2&&a.steps.every(Boolean))
+    assert.equal(searchGuide(a.title)[0]?.title,a.title)
+    assert.ok(searchGuide('',a.group).includes(a))
+  }
+})
+test('Plain language, abbreviated, misspelled and grouped searches',()=>{
+  for(const [q,title] of [['how can we add cash in lend money','Lend money in cash'],['add cash','Add a Cash'],['lent cash','Lend money in cash'],['update bank details','Add or update bank'],['bank detials','Add or update bank'],['add category','Add a category'],['FD','Create a fixed'],['add salary','Record income'],['where is master data','Find Master Data'],['add loan','Record a loan'],['SIP','Set up a mutual'],['Gmail sync','Connect Gmail'],['credit card bill','Record a credit'],['transfer between accounts','Transfer between'],['wrong balance','Reconcile'],['repayment received','Receive a full']]){
+    assert.ok(searchGuide(q)[0]?.title.startsWith(title),q+' got '+searchGuide(q)[0]?.title)
+  }
+  assert.equal(searchGuide('zzzzzzzz').length,0)
+  assert.equal(searchGuide('').length,articles.length)
+  assert.ok(searchGuide('cash','Transactions').every(a=>a.group==='Transactions'))
+})
