@@ -105,7 +105,7 @@ footer .textbtn{font-size:12px}
 .stats>div{flex:1;min-width:0;padding-inline:10px}
 .stats>div+div{border-left:1px solid var(--border);padding-left:25px}
 .stats strong{display:block;font-size:clamp(20px,2vw,28px);letter-spacing:-.04em;overflow-wrap:anywhere}
-.filters label{display:flex;align-items:center;gap:8px;border:1px solid #dbe3de;padding-left:13px;border-radius:11px;color:#596e67}
+.filters label{display:flex;flex-direction:row;flex:1;align-items:center;gap:8px;border:1px solid #dbe3de;padding-left:13px;border-radius:11px;color:#596e67}
 .filters input{border:none}
 .callout{background:#fff2d8;color:#814a15;padding:12px 16px;margin-bottom:16px;border-radius:12px}
 .splash{display:grid;justify-items:center;gap:14px;align-content:center;height:100svh}
@@ -288,7 +288,7 @@ main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
 
 /* Entry shortcuts sit directly above searchable history. */
 .entries>.line:first-child{flex-wrap:wrap;gap:4px 12px;margin-bottom:12px}
-.entries>.line:first-child>.line{flex-wrap:wrap;gap:6px}
+.entries>.line:first-child>.line{gap:6px;margin-left:auto}
 .entries>.line .textbtn{font-size:13px}
 .payday{margin-bottom:var(--gap);overflow-wrap:anywhere}
 .payday .line{flex-wrap:wrap;gap:6px 14px}
@@ -330,6 +330,12 @@ main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
  .payHead button{min-height:40px;padding:9px 12px;font-size:13px}
  .payLinks .textbtn{min-height:32px}
  .paceTrack{flex-basis:100%}
- .entries>.line:first-child>.line{flex:1;justify-content:space-between}
+ .entries>.line:first-child>.line{gap:4px}
  .entries>.line:first-child .textbtn{white-space:nowrap;font-size:12px}
+}
+
+@media(max-width:360px){
+ .entries .filters{flex-wrap:wrap}
+ .entries .filters label{flex-basis:100%}
+ .entries .filters select{max-width:100%;width:100%}
 }
