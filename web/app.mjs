@@ -392,7 +392,7 @@ function entryForm(t={},review=false){
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
     <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
-      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),['expense','Expense'],['income','Income']],itemType)}
+      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),['expense','Expense'],['income','Income'],...(!editing&&!review&&!t.source?[[ 'lend','Lend money'],['borrow','Borrow money'],['collect','Receive repayment'],['repay','Make repayment']]:[])],itemType)}
       <div class="pair">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
       ${input('title','Description',t.title??'','required maxlength="120" placeholder="Merchant or source"')}
       <div class="pair"><label>Category<select name="category">${categoryOptions(kind,t.category)}</select></label>${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
@@ -628,6 +628,15 @@ document.addEventListener('change',e=>{
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
     if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')
+    if(el.name==='type'&&['lend','borrow','collect','repay'].includes(el.value)){
+      const mode=el.value
+      if(['lend','borrow'].includes(mode))return financeForm(mode,null,fields.currency.value)
+      const receive=mode==='collect'
+      const open=s.data.assets.filter(a=>a.agreement&&a.value>0&&a.kind===(receive?'Other':'Loan'))
+      return modal(receive?'Receive repayment':'Make repayment',open.length?
+        '<p>Select an outstanding balance</p>'+open.map(a=>`<button class="row" data-act="${mode}" data-id="${esc(a.id)}"><span class="grow">${esc(a.name)} · ${a.agreement.due}</span>${a.currency} ${money(a.value,a.currency)}</button>`).join(''):
+        '<p>No outstanding '+(receive?'lending':'borrowing')+' records. Repayments require an existing agreement.</p>'+btn('Back to transaction','entry','secondary'))
+    }
     if(el.name==='type'&&transactionGroups[el.value]){
       const adding=addingCategory(el.form)
       fields.category.innerHTML=categoryOptions(el.value)
@@ -693,13 +702,13 @@ function agreementDetails(a){
     <small>${esc(s.data.assets.find(b=>b.id===t.assetId)?.name)} ${esc(t.note)}</small>
     ${t.file?`<a download="${esc(t.file.name)}" href="${esc(t.file.data)}">Download attachment</a>`:''}</p>`).join('')}`)
 }
-function financeForm(mode,a){
+function financeForm(mode,a,code=s.currency){
   const loss=mode==='loss',title={lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment',loss:'Write off bad debt'}[mode]
-  const accounts=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency)).map(b=>[b.id,b.name+' · '+b.currency])
+  const accounts=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency)).sort((x,y)=>Number(y.currency===code)-Number(x.currency===code)).map(b=>[b.id,b.name+' · '+b.currency])
   if(!loss&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
   modal(title,`<form>
     ${a?'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>':input('name','Person or company','','required maxlength="80"')}
-    ${loss?'<small>Records an expense without changing your bank balance.</small>':select('account','Account · currency',accounts)}
+    ${loss?'<small>Records an expense without changing your bank balance.</small>':select('account','Account · currency',[[ '', 'Choose account'],...accounts],'')}
     ${input('principal','Principal',a?a.value:'',amount+(a&&!loss?' min="0"':' min="0.01"'))}
     ${input('date','Transaction date',today(),'type="date" required max="'+today()+'"')}
     ${!a?input('due','Expected repayment','','type="date" required')+input('rate','Annual interest % (optional)','','type="number" min="0" step="0.01"'):' ' }
@@ -709,6 +718,7 @@ function financeForm(mode,a){
     <small>Record only new activity. Avoid duplicating existing balances or imported transactions. Rates are for reference.</small>
     ${btn(title)}</form>`,async f=>{
       let file
+      if(!loss&&!f.account)throw Error('Choose an account.')
       if(f.proof?.size){
         if(f.proof.size>20480)throw Error('Attachment exceeds 20 KB.')
         file={name:f.proof.name,data:await new Promise((resolve,reject)=>{
