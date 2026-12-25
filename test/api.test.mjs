@@ -241,3 +241,17 @@ test('self-registration gives distinct Google subjects independent blank ledgers
   assert.equal((await read(b)).status,401)
   assert.equal((await read(main)).status,200)
 })
+
+test('payday preferences and bills survive a fresh read without posting transactions',async t=>{
+  const cookie=await setup(t)
+  const response=await write(cookie,1,{op:'paydaySetup',date:'2099-01-05',accounts:null})
+  assert.equal(response.status,200)
+  const row=await response.json()
+  assert.deepEqual(row.data.budget,{date:'2099-01-05',accounts:null,items:[]})
+  const bill=await write(cookie,row.revision,{op:'budgetItem',id:randomUUID(),name:'Rent',currency:'AED',amount:500,due:'2098-12-31',repeat:'monthly'})
+  assert.equal(bill.status,200)
+  const latest=await bill.json()
+  assert.equal(latest.data.budget.items.length,1)
+  assert.deepEqual(latest.data.transactions,[])
+  assert.deepEqual(await (await read(cookie)).json(),latest)
+})

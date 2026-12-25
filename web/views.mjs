@@ -1,5 +1,7 @@
+import {projectPayday,nextSip} from './payday.mjs'
+export {nextSip}
 import {icon as i} from './icons.mjs'
-import {investmentTotals,masterName,installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {investmentTotals,masterName,installment,currencies,totals,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -50,16 +52,6 @@ function summary(s,month){
   }
   result.net=result.assets-result.liabilities
   return result
-}
-export function nextSip(p,date=today()){
-  if(p.status!=='Active')return null
-  if(Object.hasOwn(p,'due'))return p.due
-  if(p.end&&date>p.end)return null
-  if(date<=p.start)return p.start
-  const day=Number(p.start.slice(-2))
-  const candidate=monthlyDate(date,day,0)
-  const next=candidate<date?monthlyDate(date,day,1):candidate
-  return !p.end||next<=p.end?next:null
 }
 function sipSummary(s,items){
   const plans=items.flatMap(a=>(a.sips||[]).map(p=>({due:nextSip(p),amount:convert(s,p.amount,a.currency)}))).filter(p=>p.due)
@@ -186,10 +178,9 @@ function investingPanel(s,t,fmt){
     ${link('redemption','Redemptions',values.redeemed)}
     ${link('redemption','Realised gain / loss',values.realized)}
     ${unknown?'<small>Excludes sales with unknown cost.</small>':''}
-    ${link('','Available surplus',surplus)}
+    ${link('','Monthly surplus',surplus)}
     <div class="line"><small>Savings rate · ${rate(t.income-t.expense)}</small><small>Investment rate · ${rate(values.paid)}</small></div>
-    <small>Surplus = income − expenses − contributions + redemptions.</small>
-    ${s.tab==='flow'?'<button class="textbtn" data-act="sipReview">Review SIP expenses · All months</button>':''}</section>`
+    <small>Surplus = income − expenses − contributions + redemptions.</small></section>`
 }
 function overview(s,t,assets,fmt){
   const month=monthName(s.month)
@@ -218,6 +209,7 @@ function overview(s,t,assets,fmt){
     ${tile('Liabilities',t.liabilities,'assets','Current','debts')}
     ${tile('Before investments',t.income-t.expense,'flow',month,'entries')}
     </div>
+    ${paydayCard(s)}
     <div class="grid lower overview"><div class="dashStack">
       ${trend(s,t,fmt)}${investingPanel(s,t,fmt)}
       <section class="card"><div class="line"><h2>Spending by category</h2><button class="textbtn" data-tab="flow" data-filter="expense" data-target="entries">View all ${i('right',16)}</button></div>
@@ -287,12 +279,12 @@ export function screen(s){
   const fmt=n=>s.mask?'••••':displayMoney(s,n)
   const here=s.tab,home=here==='home',asset=here==='assets',n=s.data.reviews.length
   const tab=nav.find(l=>l[0]===here)
-  const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Before investments',t.income-t.expense]]
+  const stats=[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]
   return `<header><div class="wrap head">${brand}<nav>${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
     <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button type="button" aria-label="Help & user guide" title="Help & user guide" data-act="help" class="helpLaunch"><span aria-hidden="true">?</span><b>Help</b></button><button aria-label="Settings" title="Settings" data-act="profile" class="avatar" style="font-size:23px">⚙︎</button></div></div></header>
     <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
     ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${home?'':addButton(asset)}</div></div>
-    ${home?overview(s,t,assets,fmt):`
+    ${home?overview(s,t,assets,fmt):asset?`
     ${assets.filter(a=>a.emi?.due&&a.value>0&&a.emi.due<=today()).map(a=>`<button class="callout" data-act="emi" data-id="${esc(a.id)}">${i('card')} ${esc(a.name)} · EMI due ${a.emi.due} · ${s.currency} ${fmt(convert(s,installment(a),a.currency))} · Confirm payment ${i('right')}</button>`).join('')}
     ${s.data.assets.filter(a=>a.kind==='Fund').flatMap(a=>(a.sips||[]).map((p,j)=>{
       if(sipDue(p))return `<button class="callout" data-act="sip" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · SIP due ${esc(p.due)} · ${esc(a.currency)} ${s.mask?'••••':money(p.amount,a.currency)} · Confirm payment ${i('right')}</button>`
@@ -301,11 +293,13 @@ export function screen(s){
     })).join('')}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>
-    ${asset?'':investingPanel(s,t,fmt)}${financePanel(s,assets,fmt)}${asset?'':imports(s)}
-    ${asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
-    `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
+    ${financePanel(s,assets,fmt)}
+    <div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
+    `${imports(s)}
+    ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
+    <section class="card entries"><div class="line"><h2>Transactions</h2><div class="line"><button class="textbtn" data-act="sipReview">Review SIP expenses · All months</button>${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div></div><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
       <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Lent'],['borrow','Borrowed'],['collect','Received principal'],['repay','Paid principal']],s.filter)}</select></div>
-      ${s.category?`<button class="textbtn" data-act="clearCategory">Clear category · ${esc(s.category)} ×</button>`:''}<div id="results">${rows(s,filtered(s))}</div></section>`}`}
+      ${s.category?`<button class="textbtn" data-act="clearCategory">Clear category · ${esc(s.category)} ×</button>`:''}<div id="results">${rows(s,filtered(s))}</div></section>${financePanel(s,assets,fmt)}`}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }
 
@@ -322,4 +316,53 @@ function financePanel(s,assets,fmt){
   return `<section class="card" id="finance" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">${esc(masterName(s.data,'types','lend'))}</button><button class="secondary" data-act="borrow">${esc(masterName(s.data,'types','borrow'))}</button></div></div>
   <small>${all.length?'Outstanding principal · Select a record to view history or record a repayment.':'Track principal separately from income and expenses.'}</small>
   ${all.filter(a=>a.value&&a.agreement.due<=today()).map(a=>`<button class="callout" data-act="agreement" data-id="${a.id}">${esc(a.name)} · ${overdue(a)?'Overdue':'Due today'} · ${a.agreement.due} · ${a.kind==='Loan'?'Make':'Receive'} repayment</button>`).join('')}${groups}</section>`
+}
+
+
+export const budgetDate=d=>new Date(d+'T12:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
+const countDays=n=>n+' day'+(n===1?'':'s')
+export function allowance(s,b){
+  if(b.missing.length)return '<p class="warn">Refresh exchange rates to include '+esc(b.missing.join(', '))+'. The budget is paused until all amounts can be converted.</p>'
+  if(!b.wallets.length)return '<p class="warn">Select an active bank or cash account to calculate an allowance.</p>'
+  if(!b.ready)return '<p class="payPrompt">'+(b.date?'Payday has arrived. Choose the next salary date.':'Choose your next salary date to see how much you can spend each day.')+'</p>'
+  const fmt=n=>s.mask?'••••':money(n,s.currency)
+  const short=b.remaining<0
+  const state=short?'Shortfall':b.status==='over'?'Over today’s target':b.status==='near'?(b.remaining?'Near today’s target':'No room to spend'):'Within today’s target'
+  const metric=(label,n)=>`<div><small>${label}</small><strong>${fmt(n)}</strong></div>`
+  return `<div class="payNumbers">
+    ${metric('Daily allowance',b.daily)}
+    ${metric(short?'Shortfall':'Left to spend',Math.abs(b.remaining))}
+    ${metric(b.days>=7?'Next 7 days':'Next '+countDays(b.days),b.weekly)}
+    </div><div class="pace ${b.status}"><b>${state}</b>
+    <span>Spent today <strong>${fmt(b.spent)}</strong> of ${fmt(b.target)}</span>
+    ${s.mask?'':`<span class="paceTrack" aria-hidden="true"><span style="width:${b.target?Math.min(100,b.spent*100/b.target):b.spent?100:0}%"></span></span>`}</div>`
+}
+
+function paydayCard(s){
+  const now=today(),b=projectPayday(s.data,s.currency,now,s.fx)
+  const fmt=(n,code=s.currency)=>s.mask?'••••':money(n,code)
+  const title=b.days?countDays(b.days)+' until '+budgetDate(b.date):'As of '+budgetDate(now)
+  const kind={Cards:'Credit cards',EMIs:'EMIs',SIPs:'SIPs',Borrowed:'Borrowed principal',Other:'Other commitments'}
+  const range=b.days?'Through '+budgetDate(b.through):'Next 7 days'
+  const heading=b.missing.length?'View commitments':range+' · '+fmt(b.reserved)+' reserved'
+  return `<section class="card payday">
+    <div class="line payHead"><div><h2>Budget Until Payday</h2><small>${title} · ${s.currency}</small></div>
+    <button data-act="payday" class="${b.days?'secondary':'primary'}">${b.days?'Edit budget':'Set salary date'}</button></div>
+    ${allowance(s,b)}
+    <div class="line payLinks">
+      <button class="textbtn" data-tab="assets" data-target="balances">Bank &amp; cash${b.missing.length?'':' · '+fmt(b.liquid)} ${i('right',15)}</button>
+      <button class="textbtn" data-act="commitments">Other commitments ${i('right',15)}</button>
+    </div>
+    <details class="payDetails"><summary>${heading}${b.missing.length?' · '+range:''}</summary>
+      <small>Includes overdue payments and full outstanding credit card balances. Future income is excluded.</small>
+      ${b.rows.map(r=>{
+        const detail=r.due?(r.due<now?'Overdue · ':'')+budgetDate(r.due)+(r.count>1?' · '+r.count+' payments':''):'Outstanding balance'
+        const dest=r.kind==='Other'?'data-act="commitments"':r.kind==='Borrowed'?'data-tab="flow" data-target="finance" data-side="1"':r.kind==='SIPs'?'data-tab="assets" data-target="group" data-group="'+esc(groupKind(s,s.data.assets.find(a=>a.id===r.id)))+'"':'data-tab="assets" data-target="debts"'
+        return `<button class="dashLine" ${dest}><span>${esc(r.name)}<small>${kind[r.kind]} · ${detail}</small></span><b>${r.value==null?esc(r.currency)+' '+fmt(r.amount,r.currency):fmt(r.value)}${r.value!=null&&r.currency!==s.currency?'<small>'+esc(r.currency)+' '+fmt(r.amount,r.currency)+'</small>':''}</b>${i('right',16)}</button>`
+      }).join('')||'<p>No commitments due in this period.</p>'}
+      <small>${b.wallets.length} bank or cash account${b.wallets.length===1?'':'s'} included. Review the selection in budget settings.</small>
+    </details>
+    ${b.converted&&s.cachedFx?'<small>Estimated using cached exchange rates from '+esc(s.fx.date)+'.</small>':''}
+    ${b.notes.map(note=>'<small class="payNote">'+esc(note)+'</small>').join('')}
+  </section>`
 }

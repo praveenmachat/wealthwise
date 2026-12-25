@@ -1,6 +1,7 @@
+import {projectPayday} from './payday.mjs'
 import {drafts,matchDraft} from './asset-scan.mjs'
 import {investmentAsset,sipHint,sipChoices,catalog,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
-import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
+import {allowance,budgetDate,esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -135,6 +136,8 @@ async function save(action){
     s.q='';s.category='';s.filter=''
   }
   sheet.close();draw()
+  if(action.op==='paydaySetup')return notify(action.date?'Payday budget saved.':'Salary date cleared.')
+  if(action.op.startsWith('budget'))return notify('Commitments updated. No transaction was added.')
   notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
@@ -585,6 +588,19 @@ async function click(b){
     return
   }
   switch(act){
+    case 'payday':paydayForm();break
+    case 'clearPayday':{
+      const active=s.data.budget?.accounts?.filter(id=>s.data.assets.some(a=>a.id===id&&!a.inactive&&['Bank','Cash'].includes(a.kind)))
+      await save({op:'paydaySetup',date:null,accounts:active?.length?active:null});break
+    }
+    case 'commitments':commitmentList();break
+    case 'budgetItem':commitmentForm(key);break
+    case 'budgetPaid':{
+      const item=s.data.budget.items.find(it=>it.id===key)
+      if(confirm('Is the '+budgetDate(item.due)+' payment for '+item.name+' already reflected in your balance? This releases the reserve without posting a debit.'))await save({op:'budgetPaid',id:key,due:item.due})
+      break
+    }
+    case 'budgetRemove':if(confirm('Remove this commitment from the budget? Transaction history will stay unchanged.'))await save({op:'budgetRemove',id:key});break
     case 'help':{
       const {openGuide}=await import('./help.mjs')
       openGuide(modal,esc)
@@ -1023,4 +1039,61 @@ function investmentForm(a,t={},review=false,sale=false,forced=null){
   el.reuse.onchange=preview;el.amount.oninput=preview
   if(el.plan)el.plan.onchange=()=>{const p=a.sips[el.plan.value];if(p&&!el.reuse.value){el.amount.value=p.amount;el.date.value=p.due}preview()}
   preview()
+}
+
+function paydayForm(){
+  const {date,accounts}=s.data.budget||{}
+  const now=today(),tomorrow=new Date(Date.parse(now)+86400000).toISOString().slice(0,10)
+  const wallets=projectPayday({...s.data,budget:{accounts:null}},s.currency,now,s.fx).wallets
+  modal('Budget Until Payday',`<form id="paydayForm">
+    ${input('date','Next salary date',date>now?date:'','type="date" required min="'+tomorrow+'"')}
+    <small>Includes today through the day before payday, Dubai time. Salary is excluded.</small>
+    <div id="payPreview" aria-live="polite"></div>
+    <fieldset class="wallets"><legend>Bank &amp; cash to use</legend>
+      ${wallets.map(w=>`<label class="check"><input type="checkbox" name="wallet" value="${esc(w.id)}" ${!accounts||accounts.includes(w.id)?'checked':''}><span>${esc(w.name)} · ${esc(w.currency)} ${s.mask?'••••':money(w.amount,w.currency)}</span></label>`).join('')||'<small>Add a bank or cash account in Assets to start.</small>'}
+      <small>Keeping all selected also includes new active accounts. All scheduled commitments and outstanding card balances are reserved regardless of your selection.</small>
+    </fieldset>
+    ${btn('Save budget')}${date?btn('Clear salary date','clearPayday','secondary'):''}
+  </form>`,async f=>save({op:'paydaySetup',date:f.date,accounts:selection()}))
+  const form=$('#paydayForm')
+  function selection(){
+    const keys=[...form.querySelectorAll('[name="wallet"]:checked')].map(c=>c.value)
+    return keys.length===wallets.length?null:keys
+  }
+  function preview(){
+    const date=form.elements.date.value
+    const b=projectPayday({...s.data,budget:{...s.data.budget,date,accounts:selection()}},s.currency,today(),s.fx)
+    $('#payPreview').innerHTML=!date&&b.wallets.length?'':(b.ready?`<small>${b.days} day${b.days===1?'':'s'} · ${s.currency} ${s.mask?'••••':money(b.reserved,s.currency)} reserved</small>`:'')+allowance(s,b)
+    form.querySelector('[type="submit"]').disabled=!b.wallets.length
+  }
+  form.oninput=preview
+  preview()
+}
+
+function commitmentList(){
+  const items=[...(s.data.budget?.items||[])].sort((a,b)=>Number(a.paid)-Number(b.paid)||a.due.localeCompare(b.due))
+  modal('Other commitments',`<div class="stack">
+    <p>Reserve rent, bills or other payments. Scheduled EMIs, SIPs, borrowed principal due and outstanding credit cards are already included.</p>
+    ${btn('Add commitment','budgetItem')}
+    <small>Record the payment in Income &amp; expenses first. Mark paid here to release it or advance a monthly due date.</small>
+    ${items.map(it=>`<div class="commitment">
+      <div class="line"><b>${esc(it.name)}</b><b>${esc(it.currency)} ${s.mask?'••••':money(it.amount,it.currency)}</b></div>
+      <small>${it.paid?'Paid':it.repeat==='monthly'?'Monthly':'One time'} · ${budgetDate(it.due)}</small>
+      <div class="line">
+        ${it.paid?'':`<button class="textbtn" data-act="budgetPaid" data-id="${esc(it.id)}">Mark paid</button><button class="textbtn" data-act="budgetItem" data-id="${esc(it.id)}">Edit</button>`}
+        ${erase('budgetRemove',esc(it.id),'Remove')}
+      </div>
+    </div>`).join('')}
+  </div>`)
+}
+function commitmentForm(key){
+  const it=s.data.budget?.items.find(item=>item.id===key)
+  modal(it?'Edit commitment':'Add commitment',`<form>
+    ${input('name','Payment name',it?.name,'required maxlength="80" placeholder="Rent, utilities, school fees"')}
+    <div class="pair">${input('amount','Amount',it?.amount,amount+' min="0.01"')}${select('currency','Currency',currencies,it?.currency||s.currency)}</div>
+    ${input('due','Next unpaid date',it?.due||today(),'type="date" required')}
+    ${select('repeat','Repeat',[['once','One time'],['monthly','Monthly']],it?.repeat||'once')}
+    <small>This sets aside money in your budget. No bank entry will be created.</small>
+    ${btn('Save commitment')}${btn('Back','commitments','secondary')}
+  </form>`,async f=>save({op:'budgetItem',id:key||id(),...f,amount:Number(f.amount)}))
 }

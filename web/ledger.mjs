@@ -305,6 +305,7 @@ export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 export function apply(data, action) {
+  if(['paydaySetup','budgetItem','budgetRemove','budgetPaid'].includes(action?.op))return budgetChange(data,action)
   if(action?.op==='invest')return invest(data,action)
   if(action?.op==='undoSip'){
     fields(action,['op','id'])
@@ -658,4 +659,43 @@ function invest(data,f){
   }
   if(f.pending&&a.navHolding&&!sale)item.pendingUnits=true
   return {...next,transactions:upsert(data.transactions,item),reviews:review?remove(data.reviews,review.id):data.reviews}
+}
+
+// Planning preferences never create transactions or change a holding.
+function budgetChange(data,action){
+  const budget=data.budget||{date:null,accounts:null,items:[]}
+  const put=fields=>({...data,budget:{...budget,...fields}})
+  if(action.op==='paydaySetup'){
+    fields(action,['op','date','accounts'])
+    const date=action.date
+    check(date===null||validDate(date)&&date>dubaiToday(),'Choose a salary date after today.')
+    let accounts=null
+    if(action.accounts!=null){
+      check(Array.isArray(action.accounts)&&action.accounts.length,'Choose at least one bank or cash account.')
+      accounts=[...new Set(action.accounts.map(uuid))]
+      check(accounts.every(key=>data.assets.some(a=>a.id===key&&!a.inactive&&['Bank','Cash'].includes(a.kind))),'Choose only active bank and cash accounts.')
+    }
+    return put({date,accounts})
+  }
+  const key=uuid(action.id),old=budget.items.find(it=>it.id===key)
+  if(action.op==='budgetRemove'){
+    fields(action,['op','id'])
+    return put({items:remove(budget.items,key)})
+  }
+  if(action.op==='budgetPaid'){
+    fields(action,['op','id','due'])
+    check(old&&!old.paid&&old.due===action.due,'This commitment has already changed. Refresh to check.')
+    const item=old.repeat==='monthly'?{...old,due:monthlyDate(old.due,old.day)}:{...old,paid:true}
+    check(validDate(item.due),'Check the next payment date.')
+    return put({items:upsert(budget.items,item)})
+  }
+  fields(action,['op','id','name','currency','amount','due','repeat'])
+  check(validDate(action.due),'Check the payment date.')
+  check(['once','monthly'].includes(action.repeat),'Select a frequency.')
+  check(cents(action.amount)>0,'Enter a commitment amount greater than zero.')
+  const item={id:key,name:label(action.name,'commitment name',80),currency:currency(action.currency),
+    amount:action.amount,due:action.due,repeat:action.repeat,paid:false,
+    day:old?.due===action.due&&old.repeat==='monthly'?old.day:Number(action.due.slice(-2))}
+  check(!budget.items.some(it=>it.id!==key&&!it.paid&&it.due===item.due&&it.currency===item.currency&&it.amount===item.amount&&categoryKey(it.name)===categoryKey(item.name)),'That commitment already exists.')
+  return put({items:upsert(budget.items,item)})
 }

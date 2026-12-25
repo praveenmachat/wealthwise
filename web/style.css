@@ -285,3 +285,51 @@ main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
 .sipCandidates{max-height:42vh;overflow:auto}
 .sipCandidates label.check{padding:13px 2px;border-top:1px solid var(--border);overflow-wrap:anywhere}
 #investBooking select{max-width:100%;min-width:0}
+
+/* Entry shortcuts sit directly above searchable history. */
+.entries>.line:first-child{flex-wrap:wrap;gap:4px 12px;margin-bottom:12px}
+.entries>.line:first-child>.line{flex-wrap:wrap;gap:6px}
+.entries>.line .textbtn{font-size:13px}
+.payday{margin-bottom:var(--gap);overflow-wrap:anywhere}
+.payday .line{flex-wrap:wrap;gap:6px 14px}
+.payHead small{margin-top:4px}
+.payPrompt{margin:14px 0 4px;font-size:14px}
+.payNumbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.payNumbers>div{padding:14px 18px;border-radius:14px;background:#f5f8f6}
+.payNumbers>div:first-child{background:#e1f5eb;color:#075846}
+.payNumbers>div:first-child small{color:#156550;font-weight:700}
+.payNumbers strong{display:block;font-size:clamp(18px,2vw,26px);letter-spacing:-.03em}
+.pace{display:flex;gap:9px 15px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted);--tone:#09684a;--tint:#e1f5eb}
+.pace.near{--tone:#8d4908;--tint:#fff1d8}
+.pace.over{--tone:#a12925;--tint:#ffe9e6}
+.pace b{color:var(--tone);background:var(--tint);border-radius:20px;padding:5px 11px}
+.paceTrack{height:7px;flex:1;min-width:105px;background:#e9eeeb;border-radius:6px}
+.paceTrack span{display:block;height:100%;background:var(--tone);border-radius:6px}
+.payLinks{margin:8px 0}
+.payDetails{border-top:1px solid var(--border);font-size:14px}
+.payDetails summary{cursor:pointer;font-weight:750;padding:14px 0 2px;color:var(--ink)}
+.payDetails>small,.payDetails>p,.payday>.warn,.payNote{margin-top:10px}
+.payNote{color:#884307}
+.wallets{border:1px solid var(--border);border-radius:12px;min-width:0;margin:0;padding:10px 14px}
+.wallets legend,.commitment{font-size:14px;font-weight:700}
+.wallets .check{min-height:36px}
+.wallets small{margin-top:8px}
+#payPreview:empty{display:none}
+#payPreview .payNumbers{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+#payPreview .payNumbers>div{padding:10px}
+#payPreview .payNumbers strong{font-size:18px}
+#payPreview .payNumbers>div:first-child{grid-column:1/-1}
+#paydayForm button:disabled{opacity:.6;cursor:default}
+.commitment{border-top:1px solid var(--border);padding-top:10px}
+.commitment .line{flex-wrap:wrap;gap:4px 14px}
+@media(max-width:650px){
+ .payNumbers{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .payNumbers>div{padding:12px}
+ .payNumbers>div:first-child{grid-column:1/-1}
+ .payNumbers>div:first-child strong{font-size:24px}
+ .payHead button{min-height:40px;padding:9px 12px;font-size:13px}
+ .payLinks .textbtn{min-height:32px}
+ .paceTrack{flex-basis:100%}
+ .entries>.line:first-child>.line{flex:1;justify-content:space-between}
+ .entries>.line:first-child .textbtn{white-space:nowrap;font-size:12px}
+}

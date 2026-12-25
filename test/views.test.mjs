@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { parseHTML } from 'linkedom'
 import { randomUUID } from 'node:crypto'
 import { emptyState } from '../web/ledger.mjs'
-import { screen, login, shift, filtered } from '../web/views.mjs'
+import { screen, login, shift, filtered, today } from '../web/views.mjs'
 
 function state(overrides = {}) {
   const bank = { id: randomUUID(), name: 'Current & savings', last4: '0456', kind: 'Bank', value: 500, currency: 'AED' }
@@ -74,7 +74,13 @@ test('asset values and cash flow summaries include linked transactions and suppo
   assert.deepEqual(contents(assets, 'button.row strong'), ['2,500.00', '213.15'])
   assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), 'button.row strong'), ['1.23 lakh'])
   const flow = render({ tab: 'flow' })
-  assert.deepEqual(contents(flow, '.stats strong'), ['2,000.00', '88.15', '1,911.85'])
+  assert.ok(flow.querySelector('.title + .imports'))
+  assert.deepEqual(Array.from(flow.querySelectorAll('.imports button'),b=>b.dataset.act),['sms','image','mail'])
+  assert.ok(flow.querySelector('.imports + [data-act="reviews"] + .entries #results'))
+  assert.ok(flow.querySelector('.entries + #finance'))
+  assert.ok(flow.querySelector('.entries [data-act="sipReview"]'))
+  assert.equal(flow.querySelector('.stats,.investmentSummary,.payday'),null)
+  assert.deepEqual(contents(render(),'.dashTile:last-child strong'),['1,911.85'])
   assert.deepEqual(contents(render({ tab: 'flow', currency: 'INR' }), '#results .row b'), ['India purchase'])
   for (const q of ['GROCERIES', 'Gmail', '  marKeT '])
     assert.deepEqual(filtered(state({ q })).map(t => t.title), ['Market'])
@@ -114,7 +120,7 @@ test('converts all accounts and activity in both directions without changing ori
   assert.doesNotMatch(dom(screen(s)).body.textContent,/Net worth|7,225\.11/)
   assert.equal(contents(render({fx,tab:'assets'}),'.stats strong')[2],'7,225.11')
   assert.deepEqual(contents(render({fx,tab:'assets'}),'button.row strong'),['2,500.00','213.15','4,938.26'])
-  assert.deepEqual(contents(render({fx,tab:'flow'}),'.stats strong'),['2,000.00','92.15','1,907.85'])
+  assert.deepEqual(contents(render({fx}),'.metrics b,.dashTile:last-child strong'),['1,907.85','2,000.00','92.15'])
   assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'button.row strong'),['62,500.00','5,328.75','1.23 lakh'])
   assert.equal(JSON.stringify(s.data),before)
 })
@@ -190,4 +196,25 @@ test('Gmail import mode and failures are visible on mobile and desktop', () => {
       assert.equal(card.querySelector('.detail').textContent,detail)
     }
   }
+})
+
+test('payday card has no assumed date, works across dashboard months and masks its amounts',()=>{
+  const s=state({month:'2020-01'})
+  s.data.assets=[{id:randomUUID(),name:'Wallet',kind:'Cash',currency:'AED',value:1200}]
+  s.data.transactions=[]
+  const card=()=>dom(screen(s)).querySelector('.payday')
+  assert.equal(card().querySelector('[data-act="payday"]').textContent,'Set salary date')
+  assert.match(card().textContent,/Next 7 days/)
+  assert.equal(card().querySelector('.payNumbers'),null)
+  const date=new Date(Date.parse(today())+10*86400000).toISOString().slice(0,10)
+  s.data.budget={date,items:[{name:'Rent <img>',amount:300,due:today(),repeat:'once',currency:'AED'}]}
+  assert.deepEqual(contents(card(),'.payNumbers strong'),['90.00','900.00','630.00'])
+  assert.equal(card().querySelector('img'),null)
+  assert.match(card().textContent,/10 days until/)
+  s.mask=true
+  assert.doesNotMatch(card().innerHTML,/90\.00|900\.00|630\.00|300\.00|1,200\.00/)
+  s.mask=false
+  s.data.budget.items[0].amount=2000
+  assert.match(card().querySelector('.pace.over').textContent,/Shortfall/)
+  assert.deepEqual(contents(card(),'.payNumbers strong'),['0.00','800.00','0.00'])
 })
