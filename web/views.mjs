@@ -1,5 +1,5 @@
 import {icon as i} from './icons.mjs'
-import {installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {masterName,installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -101,6 +101,9 @@ function displayMoney(s,n){
 function groupKind(s,a){
   if(a.agreement)return a.kind==='Loan'?'Borrowed':'Money lent'
   if(a.kind==='Other' && a.categoryId)return s.data.assetCategories?.find(c=>c.id===a.categoryId)?.name||'Other'
+  const key=isSip(a)?'SIP':a.kind
+  const custom=s.data.masters?.find(r=>r.group==='assets'&&r.id===key)
+  if(custom)return custom.name
   return isSip(a)?'SIP Funds':a.kind==='Fund'?'Lump Sum Funds':a.kind
 }
 function assetRows(s,assets){
@@ -113,15 +116,15 @@ function assetRows(s,assets){
   }
   const labels={__proto__:null,Bank:'Bank accounts',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
   return [...groups].map(([kind,items])=>{
-    if(kind==='Stocks')return shareGroup(s,items)
-    const debt=['Loan','Credit card','Borrowed'].includes(kind)
+    if(items.every(a=>a.kind==='Stocks'))return shareGroup(s,items)
+    const debt=items.every(a=>['Loan','Credit card'].includes(a.kind))
     const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
     const symbol=({__proto__:null,Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
     return `<details class="assetGroup" data-kind="${esc(kind)}"><summary class="row">
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
-      <span class="grow"><b>${esc(labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
+      <span class="grow"><b>${esc(s.data.masters?.some(r=>r.group==='assets'&&r.name===kind)?kind:labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
       <strong>${s.mask?'••••':displayMoney(s,sum)}</strong>${i('right',16)}</summary>
-      ${kind==='SIP Funds'?sipSummary(s,items)+'<div class="shareTotals"><button class="secondary" data-act="navRefresh">Refresh NAV</button><small>Daily valuation from AMFI · Latest available NAV</small></div>':''}${rows(s,items,true)}</details>`
+      ${items.every(a=>isSip(a))?sipSummary(s,items)+'<div class="shareTotals"><button class="secondary" data-act="navRefresh">Refresh NAV</button><small>Daily valuation from AMFI · Latest available NAV</small></div>':''}${rows(s,items,true)}</details>`
   }).join('')
 }
 function shareGroup(s,stocks){
@@ -136,7 +139,7 @@ function shareGroup(s,stocks){
   const invested=positions.every(p=>p.cost!==null)?positions.reduce((n,p)=>n+p.cost,0):null
   const gain=(v,c)=>s.mask?'••••':(v>=c?'+':'')+fmt(v-c)+(c>0?' ('+((v-c)/c*100).toFixed(2)+'%)':'')
   return `<details class="assetGroup shares" data-kind="Stocks"><summary class="row">
-    <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>Shares</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
+    <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>${esc(s.data.masters?.find(r=>r.group==='assets'&&r.id==='Stocks')?.name||'Shares')}</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
     <strong>${fmt(total)}</strong>${i('right',16)}</summary>
     ${invested===null?'':`<div class="shareTotals"><small>Invested · ${s.currency} ${fmt(invested)}</small><b>Gain / loss · ${gain(total,invested)}</b></div>`}
     ${positions.map(({a,h,q,value,cost})=>`<button class="row position" data-act="asset" data-id="${esc(a.id)}">
@@ -155,11 +158,11 @@ export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
     <button data-act="${asset?'asset':'entry'}" class="textbtn">${asset?'Add an asset':'Add a transaction'} ${i('right',16)}</button></div>`
   return items.map(it=>{
-    const incoming=['income','borrow','collect'].includes(it.type)
+    const incoming=['income','borrow','collect','transferIn'].includes(it.type)
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
-    const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.category,a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
-    return `<button class="row" data-act="${it.agreement||it.agreementId?'agreement':asset?'asset':'entry'}" data-id="${esc(it.agreementId||it.id)}">
+    const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.typeId&&masterName(s.data,'types',it.typeId),it.category,it.methodId&&masterName(s.data,'methods',it.methodId),a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
+    return `<button class="row" data-act="${it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'}" data-id="${esc(it.agreementId||it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
@@ -214,7 +217,7 @@ function imports(s){
 export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&(s.fx||x.currency===s.currency)).sort((a,b)=>b.date.localeCompare(a.date))
 export function filtered(s){
   const q=s.q.trim().toLowerCase()
-  return transactions(s).filter(t=>(!s.filter||s.filter===t.type)&&[t.title,t.category,t.source,s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
+  return transactions(s).filter(t=>(!s.filter||s.filter===t.type)&&[t.title,t.category,t.source,t.typeId&&masterName(s.data,'types',t.typeId),t.methodId&&masterName(s.data,'methods',t.methodId),s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
 }
 export function screen(s){
   const t=summary(s,s.month),assets=s.data.assets.filter(a=>s.fx||a.currency===s.currency)
@@ -223,7 +226,7 @@ export function screen(s){
   const tab=nav.find(l=>l[0]===here)
   const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Net cash flow',t.income-t.expense]]
   return `<header><div class="wrap head">${brand}<nav>${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
-    <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button aria-label="Account and settings" data-act="profile" class="avatar">${i('user',22)}</button></div></div></header>
+    <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button aria-label="Settings" title="Settings" data-act="profile" class="avatar" style="font-size:23px">⚙︎</button></div></div></header>
     <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
     ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${addButton(asset)}</div></div>
     ${assets.filter(a=>a.emi?.due&&a.value>0&&a.emi.due<=today()).map(a=>`<button class="callout" data-act="emi" data-id="${esc(a.id)}">${i('card')} ${esc(a.name)} · EMI due ${a.emi.due} · ${s.currency} ${fmt(convert(s,installment(a),a.currency))} · Confirm payment ${i('right')}</button>`).join('')}
@@ -254,7 +257,7 @@ function financePanel(s,assets,fmt){
     const sum=fn=>fmt(items.reduce((n,a)=>n+convert(s,fn(a),a.currency),0))
     return `<details class="assetGroup"><summary class="row"><span class="grow"><b>${j?'Borrowed':'Lent'} · ${s.currency}</b><small>Total ${sum(a=>a.agreement.original)} · ${j?'Repaid':'Received'} ${sum(a=>s.data.transactions.filter(t=>t.agreementId===a.id&&t.type===(j?'repay':'collect')).reduce((v,t)=>v+t.amount,0))} · Overdue ${sum(a=>overdue(a)?a.value:0)}</small></span><strong>${sum(a=>a.value)}</strong>${i('right',16)}</summary>${rows(s,items,true)}</details>`
   }).join('')
-  return `<section class="card" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">Lend money</button><button class="secondary" data-act="borrow">Borrow money</button></div></div>
+  return `<section class="card" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">${esc(masterName(s.data,'types','lend'))}</button><button class="secondary" data-act="borrow">${esc(masterName(s.data,'types','borrow'))}</button></div></div>
   <small>${all.length?'Outstanding principal · Select a record to view history or record a repayment.':'Track principal separately from income and expenses.'}</small>
   ${all.filter(a=>a.value&&a.agreement.due<=today()).map(a=>`<button class="callout" data-act="agreement" data-id="${a.id}">${esc(a.name)} · ${overdue(a)?'Overdue':'Due today'} · ${a.agreement.due} · ${a.kind==='Loan'?'Make':'Receive'} repayment</button>`).join('')}${groups}</section>`
 }

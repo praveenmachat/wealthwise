@@ -55,7 +55,7 @@ function add(a, b) {
   return sum
 }
 
-const delta = tx => ['income','borrow','collect'].includes(tx.type) ? cents(tx.amount) : -cents(tx.amount)
+const delta = tx => ['income','borrow','collect','transferIn'].includes(tx.type) ? cents(tx.amount) : -cents(tx.amount)
 const opening = asset => liabilities.includes(asset.kind) ? -cents(asset.value) : cents(asset.value)
 
 function accountCents(data, asset, replacement = null) {
@@ -103,7 +103,7 @@ export function totals(data, code, month) {
 
 export function matchAsset(data, alert) {
   if (typeof alert?.last4 !== 'string' || !/^\d{4}$/.test(alert.last4)) return null
-  const matches = data.assets.filter(asset => ['Bank', 'Credit card'].includes(asset.kind)
+  const matches = data.assets.filter(asset => !asset.inactive && ['Bank', 'Credit card'].includes(asset.kind)
     && asset.currency === alert.currency && (asset.last4 === alert.last4 || (asset.kind === 'Bank' && asset.debitLast4 === alert.last4)))
   return matches.length === 1 ? matches[0] : null
 }
@@ -168,7 +168,7 @@ function saveCategory(data, item) {
   const includeInInvesting = item.includeInInvesting === undefined
     ? categories.find(c=>c.id===id)?.includeInInvesting ?? false : item.includeInInvesting
   check(typeof includeInInvesting === 'boolean','Choose whether to include this category in Investing.')
-  return {...data, assetCategories:upsert(categories,{id,name,includeInInvesting})}
+  return {...data, assetCategories:upsert(categories,{...categories.find(c=>c.id===id),id,name,includeInInvesting})}
 }
 
 // Deposits are the built-in type plus custom categories named as one, such as
@@ -198,24 +198,24 @@ export const transactionGroups = Object.freeze({
   income: Object.freeze(['Salary','Interest','Business','Dividend','Refund','Rental income','Other income']),
   expense: Object.freeze(['Groceries','Dining','Transport','Bills','Housing','Shopping','Health','Travel','Education','Insurance','Other expense'])
 })
-export const categoriesFor = (data, type) => [...(transactionGroups[type] ?? []),
-  ...(data.transactionCategories ?? []).filter(c=>c.type===type).map(c=>c.name)]
+export const categoriesFor = (data,type) => {
+  const list=catalog(data,type)
+  return list.filter(c=>!c.inactive&&!list.some(p=>p.id===c.parent&&p.inactive)).map(c=>c.name)
+}
 export const findCategory = (data, type, name) => categoriesFor(data,type).find(c=>categoryKey(c)===categoryKey(name))
-// Transactions store the category name, so saved names are add-only: renaming
-// one here would silently detach it from earlier entries.
 function saveTransactionCategory(data, item) {
   fields(item, ['id','name','type'])
   const id = uuid(item.id), categories = data.transactionCategories ?? []
   check(['income','expense'].includes(item.type), 'Choose income or expense before adding a category.')
   check(typeof item.name === 'string' && item.name.trim(), 'Enter a category name.')
   const name = label(item.name,'category name',48).replace(/\s+/g,' ')
-  const existing = findCategory(data,item.type,name)
+  const existing = catalog(data,item.type).find(c=>categoryKey(c.name)===categoryKey(name))?.name
   check(!existing, '"' + existing + '" already exists. Choose it from the list or enter a different name.')
   check(!categories.some(c=>c.id===id), 'This category was already saved.')
   return {...data, transactionCategories:[...categories,{id,name,type:item.type}]}
 }
 
-function assetRecord(data, input) {
+function assetRecord(data, input, details=false) {
   fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId','depositDate','interestRate'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
@@ -261,11 +261,12 @@ function assetRecord(data, input) {
   }
   if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'Keep the tracked SIP fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
-  return { ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  if(!details&&old?.info?.number)check(old.info.number.endsWith(last4),'Update account number in Master Data first.')
+  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
-  fields(input, ['id', 'type', 'title', 'category', 'amount', 'date', 'currency', 'assetId', 'source'])
+  fields(input, ['id', 'type', 'title', 'category', 'amount', 'date', 'currency', 'assetId', 'source','typeId','methodId'])
   const id = uuid(input.id), code = currency(input.currency)
   const assetId = input.assetId == null ? null : uuid(input.assetId)
   check(['income', 'expense'].includes(input.type), 'Choose income or expense.')
@@ -277,7 +278,14 @@ function transactionRecord(data, input) {
     check(account && accounts.includes(account.kind), 'Select a bank, cash account or credit card.')
     check(account.currency === code, 'The transaction and account currencies must match.')
   }
-  return { id, type: input.type, title: label(input.title, 'title'), category: label(input.category, 'category', 60),
+  const refs={}
+  for(const [k,g] of [['typeId','types'],['methodId','methods']]){
+    if(!input[k])continue
+    const row=catalog(data,g).find(m=>m.id===input[k])
+    check(row&&(k!=='typeId'||row.basis===input.type),'Invalid transaction type or payment method.')
+    refs[k]=row.id
+  }
+  return { ...refs,id, type: input.type, title: label(input.title, 'title'), category: label(input.category, 'category', 60),
     amount: input.amount, date: input.date, currency: code, assetId, source: input.source }
 }
 
@@ -297,9 +305,16 @@ export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 export function apply(data, action) {
+  if(action?.op==='master')return master(data,action)
+  if(action?.op==='account')return accountDetails(data,action)
+  if(action?.op==='transfer')return transfer(data,action)
+  if(action?.op==='preference'){
+    fields(action,['op','currency'])
+    return {...data,preferredCurrency:currency(action.currency)}
+  }
   if(action?.op==='finance')return finance(data,action)
   if(['transaction','removeTransaction'].includes(action?.op))
-    check(!data.transactions.some(t=>t.agreementId&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
+    check(!data.transactions.some(t=>(t.agreementId||t.transferId)&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
   if(action?.op==='assetCategory'){
     fields(action,['op','item'])
     return saveCategory(data,action.item)
@@ -399,8 +414,8 @@ export function apply(data, action) {
   if (action.op === 'dismiss') return { ...data, reviews: remove(data.reviews, id) }
   check(action.op === 'removeAsset', 'Unknown update.')
   check(!data.assets.some(a=>a.id===id&&a.agreement)&&!data.transactions.some(t=>t.assetId===id&&t.agreementId),'This record has linked lending or borrowing history.')
-  const unlink = t => t.assetId === id ? { ...t, assetId: null } : t
-  return { ...data, assets: remove(data.assets, id), transactions: data.transactions.map(unlink), reviews: data.reviews.map(unlink) }
+  check(!data.transactions.some(t=>t.assetId===id)&&!data.reviews.some(t=>t.assetId===id),'Account has linked transactions. Deactivate it in Master Data instead.')
+  return { ...data, assets: remove(data.assets, id) }
 }
 
 
@@ -414,7 +429,7 @@ function finance(data,f){
   check(start?!prior:prior?.agreement&&prior.value>0&&
     (prior.kind==='Loan'?mode==='repay':['collect','loss'].includes(mode)),'Select an open agreement.')
   const account=loss?null:data.assets.find(a=>a.id===uuid(f.account))
-  check(loss||account&&['Bank','Cash'].includes(account.kind)&&(!prior||prior.currency===account.currency),'Choose a matching bank or cash account.')
+  check(loss||account&&!account.inactive&&['Bank','Cash'].includes(account.kind)&&(!prior||prior.currency===account.currency),'Choose a matching bank or cash account.')
   check(validDate(date)&&date<=dubaiToday()&&(!prior||date>=prior.agreement.date),'Check the payment date.')
   if(start){
     check(validDate(due)&&due>=date,'Expected repayment must be on or after the start date.')
@@ -435,6 +450,116 @@ function finance(data,f){
     const category={lend:'Money lent',borrow:'Money borrowed',collect:'Principal received',repay:'Principal paid',loss:'Bad debt'}[mode]
     transactions.unshift({...detail,id:event,type:loss?'expense':mode,title:category+' · '+a.name,category,amount:f.principal})
   }
-  if(i)transactions.unshift({...(p?{...detail,note:'',file:undefined}:detail),id:extra,type:mode==='collect'?'income':'expense',category:'Interest',title:'Interest · '+a.name,amount:f.interest})
+  if(i)transactions.unshift({...(p?{...detail,note:'',file:undefined}:detail),id:extra,type:mode==='collect'?'income':'expense',category:masterName(data,mode==='collect'?'income':'expense','Interest'),title:'Interest · '+a.name,amount:f.interest})
   return {...data,assets:upsert(data.assets,a),transactions}
+}
+
+// Master records belong to the signed-in workspace. Accounting keys stay stable.
+const baseTypes={income:'Income',expense:'Expense',transfer:'Transfer',lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment'}
+export function catalog(d,g){
+  const saved=(d.masters||[]).filter(m=>m.group===g)
+  let base=[]
+  if(g==='types')base=Object.entries(baseTypes)
+  if(g==='assets')base=[...kinds,'SIP'].map(k=>[k,k==='Fund'?'Lump Sum Fund':k==='SIP'?'SIP Fund':k])
+  if(g==='methods')base=['Cash','Debit card','Credit card','UPI','Bank transfer'].map(k=>[k,k])
+  if(g==='income'||g==='expense')base=transactionGroups[g].map(k=>[k,k])
+  const rows=base.map(([id,name])=>({id,name,...saved.find(m=>m.id===id),core:true}))
+  if(g==='assets')rows.push(...(d.assetCategories||[]))
+  if(['income','expense'].includes(g))rows.push(...(d.transactionCategories||[]).filter(c=>c.type===g))
+  return rows.concat(saved.filter(m=>!rows.some(r=>r.id===m.id)))
+}
+export const masterName=(d,g,key)=>catalog(d,g).find(m=>m.id===key)?.name||key
+function master(d,f){
+  fields(f,['op','group','id','name','inactive','remove','parent','basis','note','includeInInvesting'])
+  const g=f.group, key=f.id
+  check(['assets','income','expense','types','methods','people'].includes(g),'Invalid master list.')
+  const list=catalog(d,g),old=list.find(m=>m.id===key)
+  if(!old)uuid(key)
+  const category=['income','expense'].includes(g)
+  const rows=[...d.transactions,...d.reviews]
+  const match=t=>t.type===g&&t.category===old?.name
+  const child=m=>m.parent===key
+  let masters=d.masters||[]
+  if(f.remove){
+    check(old&&!old.core,'Built-in records are protected.')
+    const used=g==='assets'?d.assets.some(a=>a.categoryId===key):category?rows.some(match)||list.some(child):
+      g==='people'?d.assets.some(a=>a.agreement&&a.name===old.name):rows.some(t=>t.methodId===key||t.typeId===key)
+    check(!used,'This record is in use. Deactivate it instead.')
+    return g==='assets'?{...d,assetCategories:remove(d.assetCategories,key)}:category?
+      {...d,transactionCategories:remove(d.transactionCategories,key)}:{...d,masters:masters.filter(m=>m.group!==g||m.id!==key)}
+  }
+  const name=label(f.name,'name',48).replace(/\s+/g,' '),inactive=f.inactive===true
+  check(!list.some(m=>m.id!==key&&categoryKey(m.name)===categoryKey(name)),'This name is already used.')
+  const m={id:key,group:g,name,inactive}
+  if(g==='types'&&old?.core)check(!inactive,'Core transaction types stay available.')
+  if(g==='types'&&!old?.core){
+    check(['income','expense'].includes(f.basis)&&(!old||old.basis===f.basis),'Choose a permanent income or expense rule.')
+    m.basis=f.basis
+  }
+  if(g==='people')m.note=f.note?label(f.note,'contact details',200):''
+  if(g==='assets'&&old?.core&&name!==old.name)check(!reserved.has(categoryKey(name))||categoryKey(name)===categoryKey(key),'That name is reserved for another asset type.')
+  if(g==='assets'&&!old?.core){
+    const next=saveCategory(d,{id:key,name,includeInInvesting:!!f.includeInInvesting})
+    return {...next,assetCategories:next.assetCategories.map(c=>c.id===key?{...c,inactive}:c)}
+  }
+  if(category&&f.parent){
+    check(!old?.core&&!list.some(child)&&list.some(r=>r.id===f.parent&&!r.parent&&r.id!==key),'Select a top-level parent.')
+    m.parent=f.parent
+  }
+  if(category&&!old?.core){
+    const next={...d,transactionCategories:upsert(d.transactionCategories||[],{id:key,type:g,name,inactive,...(m.parent?{parent:m.parent}:{})})}
+    return rename(next)
+  }
+  function rename(next){
+    if(!old||name===old.name)return next
+    const change=t=>match(t)?{...t,category:name}:t
+    return {...next,transactions:d.transactions.map(change),reviews:d.reviews.map(change)}
+  }
+  const next={...d,masters:[...masters.filter(r=>r.group!==g||r.id!==key),m]}
+  if(g==='people'&&old&&name!==old.name){
+    next.assets=d.assets.map(a=>a.agreement&&a.name===old.name?{...a,name}:a)
+    const ids=new Set(next.assets.filter(a=>a.agreement&&a.name===name).map(a=>a.id))
+    next.transactions=d.transactions.map(t=>ids.has(t.agreementId)?{...t,title:t.category+' · '+name}:t)
+  }
+  return category?rename(next):next
+}
+function accountDetails(d,f){
+  fields(f,['op','id','kind','name','currency','value','current','last4','debitLast4','remarks','inactive','bank','holder','number','iban','ifsc','accountType','senders','limit','billing','payment'])
+  const id=uuid(f.id),old=d.assets.find(a=>a.id===id),kind=f.kind
+  check(['Bank','Credit card'].includes(kind)&&(!old||old.kind===kind),'Choose a bank or card.')
+  const info={}
+  for(const k of ['bank','holder','accountType','senders','number','iban','ifsc']){
+    if(f[k])info[k]=label(f[k],k,k==='senders'?350:100)
+  }
+  if(info.senders)check(info.senders.split(/[,;\s]+/).every(x=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)),'Check sender addresses.')
+  if(kind==='Credit card'){
+    check(!info.number&&!info.iban&&!info.ifsc,'Use only the last four card digits.')
+    for(const k of ['billing','payment'])if(f[k]!=null){
+      check(Number.isInteger(f[k])&&f[k]>=1&&f[k]<=31,'Enter a day from 1 to 31.')
+      info[k]=f[k]
+    }
+    if(f.limit!=null){check(cents(f.limit)>=0,'Check the limit.');info.limit=f.limit}
+  }
+  if(info.number){
+    check(/^[A-Za-z0-9 -]{4,40}$/.test(info.number)&&/\d{4}$/.test(info.number),'Account number must end with four digits.')
+    check(!f.last4||f.last4===info.number.slice(-4),'Last four digits must match the account number.')
+  }
+  if(info.iban)check(/^[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}$/.test(info.iban.replace(/ /g,'')),'Check IBAN format.')
+  if(info.ifsc)check(/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(info.ifsc),'Check IFSC format.')
+  const item=assetRecord(d,{id,kind,name:f.name,currency:f.currency,value:f.value,last4:info.number?.slice(-4)||f.last4||'',debitLast4:f.debitLast4||'',remarks:f.remarks||''},true)
+  if(f.current!=null){
+    item.value=add(cents(item.value),cents(f.current)-cents(balance(d,item)))/100
+    cents(item.value)
+  }
+  return {...d,assets:upsert(d.assets,{...item,info,inactive:f.inactive===true})}
+}
+function transfer(d,f){
+  fields(f,['op','from','to','date','amount','id','other'])
+  const [a,b]=[f.from,f.to].map(key=>d.assets.find(x=>x.id===uuid(key)&&accounts.includes(x.kind)&&!x.inactive))
+  check(a&&b&&a!==b&&a.currency===b.currency,'Choose two different accounts in the same currency.')
+  check(validDate(f.date)&&cents(f.amount)>0,'Check transfer amount and date.')
+  const id=uuid(f.id),other=uuid(f.other)
+  check(id!==other&&!d.transactions.some(t=>[id,other].includes(t.id)),'Duplicate transfer.')
+  const common={date:f.date,amount:f.amount,currency:a.currency,source:'manual',category:'Transfer',transferId:id}
+  return {...d,transactions:[{...common,id,type:'transferOut',assetId:a.id,title:'To '+b.name},{...common,id:other,type:'transferIn',assetId:b.id,title:'From '+a.name},...d.transactions]}
 }

@@ -6,8 +6,8 @@ export const env=k=>globalThis.Netlify?.env?.get(k)||process.env[k];
 export function required(k){const v=env(k);if(!v)throw Object.assign(new Error('This service is not configured yet. Please contact the app owner.'),{status:503});return v;}
 export const json=(data,status=200,headers={})=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 // The only workspace fields a browser may receive. Optional lists are omitted when empty.
-export const ledgerView=({assets,transactions,reviews,assetCategories=[],transactionCategories=[]})=>({assets,transactions,reviews,
- ...(assetCategories.length?{assetCategories}:{}),...(transactionCategories.length?{transactionCategories}:{})});
+export const ledgerView=({assets,transactions,reviews,preferredCurrency,masters=[],assetCategories=[],transactionCategories=[]})=>({assets,transactions,reviews,
+ ...(preferredCurrency?{preferredCurrency}:{}),...(masters.length?{masters}:{}),...(assetCategories.length?{assetCategories}:{}),...(transactionCategories.length?{transactionCategories}:{})});
 export function error(message,status=400){return Object.assign(new Error(message),{status});}
 export async function body(req){
  const maximum=32_768;

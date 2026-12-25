@@ -1,5 +1,5 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {catalog,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
@@ -105,6 +105,7 @@ async function reload(){
   const first=!s.accountId
   Object.assign(s,row)
   // Include email to tell legacy tabs to clear themselves too. Current tabs compare account IDs.
+  if(first&&row.data.preferredCurrency)s.currency=row.data.preferredCurrency
   if(first)sessionChannel?.postMessage({accountId:s.accountId,email:s.email})
   void refreshFx()
   draw()
@@ -130,7 +131,7 @@ async function save(action){
     s.q='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -268,13 +269,13 @@ function categoryForm(key){
     ${btn('Save category')}${btn('Back to categories','categories','textbtn')}
   </form>`,async f=>save({op:'assetCategory',item:{id:c?.id||id(),name:f.name,includeInInvesting:f.includeInInvesting==='on'}}))
 }
-const typeOptions=base=>[...base,...(s.data.assetCategories||[]).map(c=>['custom:'+c.id,c.name])]
+const typeOptions=(base,a)=>catalog(s.data,'assets').filter(r=>(!r.inactive||r.id===a?.kind||r.id===a?.categoryId)&&(!r.core||base.some(b=>(Array.isArray(b)?b[0]:b)===r.id))).map(r=>[r.core?r.id:'custom:'+r.id,r.name])
 const typeFields=kind=>kind.startsWith('custom:')?{kind:'Other',categoryId:kind.slice(7)}
   :kind==='Other'?{kind,categoryId:null}:{kind:kind==='SIP'?'Fund':kind}
 function assetForm(a){
   modal(a?'Edit asset':'Add asset',`<form id="assetForm">
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
-    <div class="pair">${select('kind','Type',typeOptions(kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k])),a?.categoryId?'custom:'+a.categoryId:isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
+    <div class="pair">${select('kind','Type',typeOptions(kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k]),a),a?.categoryId?'custom:'+a.categoryId:isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
     ${depositInputs('',a)}
     ${isDeposit(s.data,a)?`<div id="depositSaved">${depositDetails(s,a)}${a.depositDate&&a.interestRate!=null?'':'<small>Complete the missing details to save changes to this deposit.</small>'}</div>`:''}
@@ -326,8 +327,9 @@ function assetHint(){
 // that editing the entry never changes the category by accident.
 function categoryOptions(type,selected){
   const list=categoriesFor(s.data,type)
-  const value=selected||transactionGroups[type].at(-1)
-  return options(list.includes(value)?list:[...list,value],value)+'<option value="" data-new>+ Add New Category</option>'
+  const value=selected||masterName(s.data,type,transactionGroups[type].at(-1))
+  if(!selected&&!list.includes(value))return options(list,list[0])+'<option value="" data-new>+ Add New Category</option>'
+  return options((list.includes(value)||!value?list:[...list,value]).map(name=>{const c=catalog(s.data,type).find(x=>x.name===name);return c?.parent?[name,masterName(s.data,type,c.parent)+' › '+name]:name}),value)+'<option value="" data-new>+ Add New Category</option>'
 }
 const addingCategory=form=>!!form.elements.category.selectedOptions[0]?.hasAttribute('data-new')
 function categoryError(message=''){
@@ -380,7 +382,7 @@ async function addCategory(){
     categoryError(e.message)
   }
 }
-const accounts=code=>[['','No account · Cash flow only'],...s.data.assets.filter(a=>a.currency===code&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+(a.last4?' · '+a.last4:'')])]
+const accounts=(code,selected)=>[['','No account · Cash flow only'],...s.data.assets.filter(a=>(!a.inactive||selected===a.id)&&a.currency===code&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+(a.last4?' · '+a.last4:'')])]
 function entryForm(t={},review=false){
   const editing=t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
   const account=t.assetId||matchAsset(s.data,t)?.id||''
@@ -392,7 +394,9 @@ function entryForm(t={},review=false){
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
     <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
-      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),['expense','Expense'],['income','Income'],...(!editing&&!review&&!t.source?[[ 'lend','Lend money'],['borrow','Borrow money'],['collect','Receive repayment'],['repay','Make repayment']]:[])],itemType)}
+      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name])],itemType)}
+      ${select('typeId','Custom transaction type',[['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===kind&&(!m.inactive||m.id===t.typeId)).map(m=>[m.id,m.name])],t.typeId)}
+      ${select('methodId','Payment method',[['','Unspecified'],...catalog(s.data,'methods').filter(m=>!m.inactive||m.id===t.methodId).map(m=>[m.id,m.name])],t.methodId)}
       <div class="pair">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
       ${input('title','Description',t.title??'','required maxlength="120" placeholder="Merchant or source"')}
       <div class="pair"><label>Category<select name="category">${categoryOptions(kind,t.category)}</select></label>${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
@@ -402,14 +406,14 @@ function entryForm(t={},review=false){
         <small id="newCategoryError" role="alert" hidden></small>
         <div class="pair">${btn('Add category','addCategory','secondary')}${btn('Cancel','cancelCategory','textbtn')}</div>
       </div>
-      ${select('assetId','Account',accounts(code),account)}
+      ${select('assetId','Account',accounts(code,account),account)}
       <small>Only linked transactions change your account balance.</small>
       <div class="warn" id="confirm" hidden></div>
       ${btn('Save transaction')}
       ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):''}
     </form>`,async f=>{
       if(addingCategory($('#entryForm')))return categoryError('Add this category or cancel before saving the transaction.')
-      const item={id:key,title:f.title,category:f.category,type:f.type,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
+      const item={id:key,title:f.title,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),...(f.methodId?{methodId:f.methodId}:{}),currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
       const reportedBalance=code===item.currency?t.balance??null:null
       const warnings=warningsFor(s.data,item,reportedBalance)
       if(warnings.length&&!f.confirm){
@@ -522,6 +526,7 @@ function gmailForm(){
     ${m.connected?`<b class="green">Connected · ${esc(m.email)}</b><small>${m.lastSync?'Last checked '+esc(new Date(m.lastSync).toLocaleString()):'Waiting for the first scan.'}</small>`:''}
     ${m.lastError?`<div class="warn">${esc(m.lastError)}</div>`:''}
     <p>${m.automaticScans?'WealthWise checks new mail from the senders you select every 15 minutes.':'During beta, use Scan now to check new mail from the senders you select.'} Google grants read-only mailbox access. You can disconnect at any time.</p>
+    ${s.data.assets.some(a=>!a.inactive&&a.info?.senders)?btn('Include senders from Master Data','useSenders','secondary'):''}
     <label>Bank alert senders<textarea name="senders" rows="3" required placeholder="alerts@example.com">${esc(m.senders?.join('\n'))}</textarea></label>
     <small>Enter up to 10 exact email addresses, one per line. Older messages are skipped.</small>
     <label class="check"><input type="checkbox" name="auto" ${m.connected&&!m.auto?'':'checked'}>Automatically save clear transactions</label>
@@ -568,9 +573,9 @@ async function click(b){
     case 'categoryEdit':categoryForm(key);break
     case 'addCategory':await addCategory();break
     case 'cancelCategory':chooseCategory($('#entryForm'),$('#entryForm').dataset.category);break
-    case 'asset':assetForm(s.data.assets.find(a=>a.id===key));break
+    case 'asset':{const a=s.data.assets.find(a=>a.id===key);if(a&&isAccount(a.kind))bankForm(a.kind,a);else assetForm(a);break}
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
-      if(confirm(act==='removeAsset'?'Delete this asset? Linked transactions will stay in cash flow.':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
+      if(confirm(act==='removeAsset'?'Delete this unused asset?':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
       break
     case 'sms':smsForm();break
     case 'pasteSms':await pasteSms();break
@@ -589,8 +594,32 @@ async function click(b){
       if(act==='disconnect'&&!confirm('Disconnect Gmail and stop email imports? Saved entries will remain.'))return
       const m=await api('gmail',{action:act});sheet.close();await reload();notify(m.message||'Updated.');break
     }
+    case 'master':masterHome();break
+    case 'masterList':masterList(b.dataset.group);break
+    case 'masterEdit':masterEdit(b.dataset.group,key);break
+    case 'masterDelete':{
+      const group=b.dataset.group
+      if(confirm('Permanently delete this unused record?'))await masterSave(group,isAccount(group)?{op:'removeAsset',id:key}:{op:'master',group,id:key,remove:true})
+      break
+    }
+    case 'preferences':preferences();break
+    case 'security':modal('Profile & security',`<div class="stack"><b>${esc(s.email)}</b><small>Google sign-in · 30-day session</small><a href="https://myaccount.google.com/security" target="_blank" rel="noopener noreferrer">Manage Google account security</a>${btn('Sign out','logout','danger')}${btn('Back to settings','profile','secondary')}</div>`);break
+    case 'exportLedger':{
+      if(!confirm('Download a private JSON copy of your ledger, including bank details and attachments? Keep this unencrypted file secure.'))break
+      const a=document.createElement('a')
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(s.data)],{type:'application/json'}))
+      a.download='WealthWise-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);break
+    }
+    case 'showTransfer':{
+      const x=s.data.transactions.find(t=>t.id===key)
+      modal('Transfer',s.data.transactions.filter(t=>t.transferId===x.transferId).map(t=>'<p>'+esc(t.title)+' · '+t.date+' · '+t.currency+' '+money(t.amount,t.currency)+'</p>').join(''));break
+    }
+    case 'useSenders':{
+      const box=inside.querySelector('textarea[name="senders"]')
+      box.value=[...new Set([box.value,...s.data.assets.filter(a=>!a.inactive).map(a=>a.info?.senders||'')].join(',').split(/[,;\s]+/).filter(Boolean))].join('\n');break
+    }
     case 'profile':
-      modal('My account',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Manage Gmail','mail','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
+      modal('Settings',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Master Data','master')}${btn('Manage Gmail','mail','secondary')}${btn('Profile & security','security','secondary')}${btn('Export ledger backup','exportLedger','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
     case 'logout':await api('login',{});signedOut();sessionChannel?.postMessage({signedOut:true});break
   }
 }
@@ -611,6 +640,15 @@ sheet.addEventListener('keydown',e=>{
 document.addEventListener('input',e=>{
   const el=e.target
   if(el.id==='newCategoryName')return categoryError()
+  if(el.id==='masterSearch'){
+    let count=0
+    for(const row of inside.querySelectorAll('[data-act="masterEdit"][data-id]')){
+      const show=row.textContent.toLowerCase().includes(el.value.trim().toLowerCase())
+      row.style.display=show?'':'none';if(show)count++
+    }
+    $('#masterEmpty').hidden=!!count
+  }
+  if(el.name==='number'&&el.form?.elements.last4&&/\d{4}$/.test(el.value))el.form.elements.last4.value=el.value.slice(-4)
   if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
   if(el.form?.id==='entryForm'&&el.name!=='confirm'){
     $('#confirm').replaceChildren();$('#confirm').hidden=true
@@ -628,6 +666,8 @@ document.addEventListener('change',e=>{
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
     if(el.name==='currency')fields.assetId.innerHTML=options(accounts(el.value),'')
+    if(el.name==='type'&&el.value==='transfer')return transferForm()
+    if(el.name==='type')fields.typeId.innerHTML=options([['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===el.value&&!m.inactive).map(m=>[m.id,m.name])])
     if(el.name==='type'&&['lend','borrow','collect','repay'].includes(el.value)){
       const mode=el.value
       if(['lend','borrow'].includes(mode))return financeForm(mode,null,fields.currency.value)
@@ -704,10 +744,10 @@ function agreementDetails(a){
 }
 function financeForm(mode,a,code=s.currency){
   const loss=mode==='loss',title={lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment',loss:'Write off bad debt'}[mode]
-  const accounts=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency)).sort((x,y)=>Number(y.currency===code)-Number(x.currency===code)).map(b=>[b.id,b.name+' · '+b.currency])
+  const accounts=s.data.assets.filter(b=>!b.inactive&&['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency)).sort((x,y)=>Number(y.currency===code)-Number(x.currency===code)).map(b=>[b.id,b.name+' · '+b.currency])
   if(!loss&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
   modal(title,`<form>
-    ${a?'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>':input('name','Person or company','','required maxlength="80"')}
+    ${a?'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>':input('name','Person or company','','required maxlength="80" list="contacts"')+'<datalist id="contacts">'+options(catalog(s.data,'people').filter(p=>!p.inactive).map(p=>p.name))+'</datalist>'}
     ${loss?'<small>Records an expense without changing your bank balance.</small>':select('account','Account · currency',[[ '', 'Choose account'],...accounts],'')}
     ${input('principal','Principal',a?a.value:'',amount+(a&&!loss?' min="0"':' min="0.01"'))}
     ${input('date','Transaction date',today(),'type="date" required max="'+today()+'"')}
@@ -732,4 +772,91 @@ function financeForm(mode,a,code=s.currency){
       await save({op:'finance',mode,id:a?.id||crypto.randomUUID(),event:crypto.randomUUID(),extra:crypto.randomUUID(),
         account:f.account,date:f.date,due:f.due,name:f.name,rate:f.rate?Number(f.rate):null,note:f.note,file,principal:Number(f.principal),interest:Number(f.interest||0)})
     })
+}
+
+const sections={Bank:'Bank accounts','Credit card':'Credit cards',assets:'Asset types',types:'Transaction types',expense:'Expense categories',income:'Income categories',people:'People & companies',methods:'Payment methods'}
+const backMaster=()=>btn('Back to Master Data','master','textbtn')
+function masterHome(){
+  modal('Master Data',`<div class="stack"><small>Manage the records used by your accounts and transactions.</small>
+    ${Object.entries(sections).map(([g,title])=>`<button class="row" data-act="masterList" data-group="${g}"><span class="grow"><b>${esc(title)}</b></span><small>${masterRows(g).length}</small> ${icon('right',16)}</button>`).join('')}
+    ${btn('Currencies & exchange rates','preferences','secondary')}${btn('Back to settings','profile','textbtn')}</div>`)
+}
+const isAccount=g=>['Bank','Credit card'].includes(g)
+const masterRows=g=>isAccount(g)?s.data.assets.filter(a=>a.kind===g):catalog(s.data,g)
+const masterBack=g=>`<button type="button" class="textbtn" data-act="masterList" data-group="${g}">Back to ${esc(sections[g])}</button>`
+function masterList(g){
+  const list=masterRows(g)
+  modal(sections[g],`<div class="stack">${backMaster()}
+    <button class="primary" data-act="masterEdit" data-group="${g}">+ Add ${esc(({Bank:'bank account','Credit card':'credit card',assets:'asset type',types:'transaction type',methods:'payment method',people:'person or company'})[g]||'category')}</button>
+    ${input('lookup','Search','','id="masterSearch" type="search"')}
+    ${['expense','income'].includes(g)?'<small>Choose a parent category when adding a subcategory. Renaming updates previous transactions.</small>':''}
+    <div>${list.map(r=>{
+      const sub=isAccount(g)?[r.info?.bank,r.currency,r.last4?'•••• '+r.last4:''].filter(Boolean).join(' · '):
+        r.parent?'Under '+masterName(s.data,g,r.parent):r.basis?'Uses '+r.basis:r.core?'Built-in':r.note||'Custom'
+      return `<button class="row" data-act="masterEdit" data-group="${g}" data-id="${esc(r.id)}"><span class="grow"><b>${esc(r.name)}</b><small>${esc(sub)}${r.inactive?' · Inactive':''}</small></span>${icon('right',16)}</button>`
+    }).join('')||'<small>No records yet.</small>'}<small id="masterEmpty" hidden>No matches</small></div></div>`)
+}
+async function masterSave(g,action){
+  apply(s.data,action)
+  Object.assign(s,await api('ledger',{revision:s.revision,action}))
+  draw();masterList(g);notify(action.op.startsWith('remove')||action.remove?'Deleted.':'Changes saved.')
+}
+const statusField=r=>select('status','Status',['Active','Inactive'],r?.inactive?'Inactive':'Active')
+function masterEdit(g,key){
+  const list=masterRows(g),r=list.find(x=>x.id===key)
+  if(isAccount(g))return bankForm(g,r)
+  const cat=['income','expense'].includes(g)
+  const parent=list.filter(x=>x.id!==key&&!x.parent&&(!x.inactive||x.id===r?.parent))
+  modal(r?'Edit '+r.name:'Add to '+sections[g],`<form>${masterBack(g)}
+    ${input('name','Name',r?.name,'required maxlength="48"')}
+    ${cat&&!r?.core?select('parent','Parent category', [['','None · top level'],...parent.map(x=>[x.id,x.name])],r?.parent):''}
+    ${g==='types'?r?'<small>Fixed accounting rule · '+esc(r.basis||r.id)+'</small>':select('basis','Accounting rule',[['expense','Expense'],['income','Income']]):''}
+    ${g==='people'?input('note','Contact details or note',r?.note,'maxlength="200"'):''}
+    ${g==='assets'&&!r?.core?'<label class="check"><input type="checkbox" name="invest" '+(r?.includeInInvesting?'checked':'')+'> Include in Investing</label>':''}
+    ${r?.core&&g==='types'?'<small>Core transaction types stay available.</small>':statusField(r)}
+    ${btn('Save changes')}${r&&!r.core?erase('masterDelete',esc(key),'Delete unused record').replace('data-id=', 'data-group="'+g+'" data-id='):''}</form>`,f=>
+    masterSave(g,{op:'master',group:g,id:key||id(),name:f.name,inactive:f.status==='Inactive',parent:f.parent,basis:r?.basis||f.basis,note:f.note,includeInInvesting:!!f.invest}))
+}
+function bankForm(kind,a){
+  const b=a?.info||{},bank=kind==='Bank',linked=a&&[...s.data.transactions,...s.data.reviews].some(t=>t.assetId===a.id)
+  const digits='maxlength="4" inputmode="numeric" pattern="[0-9]{4}"'
+  const day='type="number" min="1" max="31"'
+  modal((a?'Edit ':'Add ')+(bank?'bank account':'credit card'),`<form autocomplete="off">${masterBack(kind)}
+    ${input('name',bank?'Account nickname':'Card nickname',a?.name,'required maxlength="120"')}
+    ${input('bank','Bank name',b.bank)}${input('holder','Account holder',b.holder)}
+    ${bank?select('accountType','Account type',['','Savings','Current','NRE','NRO','Salary','Other'],b.accountType):''}
+    ${select('currency','Currency',linked?[a.currency]:currencies,a?.currency||s.currency)}
+    ${bank?`<small>Full identifiers are optional and stored with your ledger. Use only the last four digits if preferred.</small>
+      ${input('number','Account number',b.number,'maxlength="40"')}${input('iban','IBAN',b.iban)}${input('ifsc','IFSC',b.ifsc)}`:''}
+    ${input('last4',bank?'Account last 4 digits':'Card last 4 digits',a?.last4,digits)}
+    ${bank?input('debitLast4','Debit card last 4 digits',a?.debitLast4,digits):
+      input('limit','Credit limit',b.limit,amount.replace('required','')+' min="0"')+'<div class="pair">'+input('billing','Billing day',b.billing,day)+input('payment','Payment due day',b.payment,day)+'</div>'}
+    ${input('value',bank?'Opening balance':'Opening amount owed',a?.value??0,amount)}
+    ${a?`<small>Current ${bank?'balance':'amount owed'} · ${a.currency} ${s.mask?'••••':money(balance(s.data,a),a.currency)}</small>
+    ${input('current','Reconcile to statement balance (optional)','',amount.replace('required',''))}
+    <small>Entering a statement balance overrides the opening amount by the difference. Linked transactions stay unchanged.</small>`:''}
+    ${input('senders','Gmail alert senders (comma separated)',b.senders,'maxlength="350"')}
+    <small>Use Gmail sync in Settings to enable these senders.</small>
+    ${input('remarks','Remarks',a?.remarks,'maxlength="250"')}${statusField(a)}
+    ${btn('Save account')}${linked?'<small>Linked records prevent deletion. Inactive accounts keep their history and balances.</small>':a?erase('masterDelete',a.id,'Delete unused account').replace('data-id=', 'data-group="'+kind+'" data-id='):''}</form>`,async f=>{
+      const {status,...rest}=f
+      for(const k of ['current','limit','billing','payment','value'])rest[k]=rest[k]?Number(rest[k]):null
+      const action={...rest,op:'account',id:a?.id||id(),kind,inactive:status==='Inactive'}
+      const next=apply(s.data,action)
+      if(rest.current!=null&&!confirm('Set opening amount to '+f.currency+' '+money(next.assets.find(x=>x.id===a.id).value,f.currency)+' to reconcile?'))return
+      await masterSave(kind,action)
+    })
+}
+function preferences(){
+  modal('Currency preferences',`<form>${backMaster()}${select('currency','Default display currency',currencies,s.data.preferredCurrency||s.currency)}
+    ${s.fx?'<small>Automatic rates · '+esc(s.fx.date)+' · 1 '+s.currency+'</small>'+currencies.map(c=>'<div class="line"><b>'+c+'</b>'+ (s.fx.rates[c]/s.fx.rates[s.currency]).toFixed(5)+'</div>').join(''):'Rates unavailable'}
+    ${btn('Save preference')}</form>`,async f=>{
+      await save({op:'preference',currency:f.currency});s.currency=f.currency;draw()
+    })
+}
+function transferForm(){
+  const list=[['','Select account'],...s.data.assets.filter(a=>!a.inactive&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+' · '+a.currency])]
+  modal('Transfer',`<form><small>Between accounts of the same currency. Both sides are recorded together and excluded from income and expenses.</small>
+    ${select('from','From',list)}${select('to','To',list)}${input('amount','Amount','',amount+' min="0.01"')}${input('date','Date',today(),'type="date" required')}${btn('Record transfer')}</form>`,
+    f=>save({...f,op:'transfer',id:id(),other:id(),amount:Number(f.amount)}))
 }

@@ -77,7 +77,7 @@ test('cash and credit cards use opposite signs and move across zero without doub
   assert.throws(() => apply(data, { op: 'removeTransaction', id: charge.id }))
 })
 
-test('deleting an account unlinks transactions and reviews without changing history or Gmail deduplication', () => {
+test('linked accounts are protected without changing history or Gmail deduplication', () => {
   const bank = asset(), linked = tx({ assetId: bank.id })
   const state = addTx(addAsset(emptyState(), bank), linked)
   state.reviews.push({ id: randomUUID(), assetId: bank.id })
@@ -86,12 +86,11 @@ test('deleting an account unlinks transactions and reviews without changing hist
   assert.throws(() => addAsset(state, { ...bank, currency: 'INR' }), /unlink/i)
   const updated = addAsset(state, { ...bank, name: 'Salary', value: 150 })
   assert.equal(balance(updated, updated.assets[0]), 140)
-  const deleted = apply(freeze(updated), { op: 'removeAsset', id: bank.id })
-  assert.equal(deleted.assets.length, 0)
-  assert.deepEqual(deleted.transactions[0], { ...linked, assetId: null })
-  assert.equal(deleted.reviews[0].assetId, null)
-  assert.equal(totals(deleted, 'AED', '2026-12').expense, linked.amount)
-  assert.deepEqual(deleted.processed, ['processed-message'])
+  assert.throws(() => apply(freeze(updated), { op: 'removeAsset', id: bank.id }), /linked transactions/i)
+  assert.deepEqual(updated.transactions[0], linked)
+  assert.equal(updated.reviews[0].assetId, bank.id)
+  assert.equal(totals(updated, 'AED', '2026-12').expense, linked.amount)
+  assert.deepEqual(updated.processed, ['processed-message'])
   assert.equal(state.transactions[0].assetId, bank.id)
 })
 
