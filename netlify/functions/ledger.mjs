@@ -13,10 +13,10 @@ export default safe(async req => {
     let next=apply(row.data, action)
     if(action.op==='asset'&&action.item?.navHolding){
       next=updateNavValues(next,await fetchQuotes(),{requiredId:action.item.id})
-    }else if(action.op==='sip'&&next.assets.some(a=>a.id===action.id&&a.navHolding)){
+    }else if(['sip','invest'].includes(action.op)&&next.assets.some(a=>a.id===(action.holding||action.id)&&a.navHolding)){
       // Payment confirmation works even if AMFI is temporarily unavailable:
       // recompute with the last verified NAV; the daily refresh will catch up.
-      const fund=next.assets.find(a=>a.id===action.id)
+      const fund=next.assets.find(a=>a.id===(action.holding||action.id))
       const h=fund.navHolding
       try{next=updateNavValues(next,await fetchQuotes(),{requiredId:fund.id})}
       catch{next=updateNavValues(next,new Map([[h.schemeCode,{name:h.name,nav:h.nav,date:h.date}]]),{requiredId:fund.id})}

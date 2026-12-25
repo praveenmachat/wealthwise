@@ -55,7 +55,7 @@ function add(a, b) {
   return sum
 }
 
-const delta = tx => ['income','borrow','collect','transferIn'].includes(tx.type) ? cents(tx.amount) : -cents(tx.amount)
+const delta = tx => ['income','borrow','collect','transferIn','redemption'].includes(tx.type) ? cents(tx.amount) : -cents(tx.amount)
 const opening = asset => liabilities.includes(asset.kind) ? -cents(asset.value) : cents(asset.value)
 
 function accountCents(data, asset, replacement = null) {
@@ -110,7 +110,7 @@ export function matchAsset(data, alert) {
 
 export function warningsFor(data, item, reportedBalance = null) {
   const warnings = []
-  if (data.transactions.some(t => t.id !== item.id && t.date === item.date && t.type === item.type
+  if (data.transactions.some(t => t.id !== item.id && t.date === item.date && (t.type===item.type||t.type==='investment'&&item.type==='expense'||t.type==='redemption'&&item.type==='income')
     && t.currency === item.currency && t.amount === item.amount)) {
     warnings.push('A similar transaction already exists. Check for a duplicate before saving.')
   }
@@ -233,7 +233,7 @@ function assetRecord(data, input, details=false) {
   const debitLast4 = kind === 'Bank' ? input.debitLast4 ?? old?.debitLast4 ?? '' : ''
   check(typeof debitLast4 === 'string' && /^(?:\d{4})?$/.test(debitLast4), 'Enter the last four debit card digits or leave them blank.')
   if (old && (old.kind !== kind || old.currency !== code)) {
-    check(!data.transactions.some(t => t.assetId === id) && !data.reviews.some(t => t.assetId === id),
+    check(!data.transactions.some(t => t.assetId === id || t.holdingId === id) && !data.reviews.some(t => t.assetId === id),
       'Unlink transactions and review pending alerts before changing this account type or currency.')
   }
   if(old?.emi)check(kind===old.kind&&code===old.currency,'Keep the scheduled loan type and currency.')
@@ -305,6 +305,15 @@ export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 export function apply(data, action) {
+  if(action?.op==='invest')return invest(data,action)
+  if(action?.op==='undoSip'){
+    fields(action,['op','id'])
+    const item=data.transactions.find(t=>t.id===uuid(action.id))
+    check(item?.reclassified&&!item.holdingId,'Choose a historical SIP reclassification.')
+    const {previousCategory,reclassified,...old}=item
+    return {...data,transactions:upsert(data.transactions,{...old,type:'expense',category:previousCategory})}
+  }
+  if(action?.op==='moveSips')return reclassify(data,action)
   if(action?.op==='master')return master(data,action)
   if(action?.op==='account')return accountDetails(data,action)
   if(action?.op==='transfer')return transfer(data,action)
@@ -314,7 +323,7 @@ export function apply(data, action) {
   }
   if(action?.op==='finance')return finance(data,action)
   if(['transaction','removeTransaction'].includes(action?.op))
-    check(!data.transactions.some(t=>(t.agreementId||t.transferId)&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
+    check(!data.transactions.some(t=>(t.agreementId||t.transferId||['investment','redemption'].includes(t.type))&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
   if(action?.op==='assetCategory'){
     fields(action,['op','item'])
     return saveCategory(data,action.item)
@@ -414,7 +423,7 @@ export function apply(data, action) {
   if (action.op === 'dismiss') return { ...data, reviews: remove(data.reviews, id) }
   check(action.op === 'removeAsset', 'Unknown update.')
   check(!data.assets.some(a=>a.id===id&&a.agreement)&&!data.transactions.some(t=>t.assetId===id&&t.agreementId),'This record has linked lending or borrowing history.')
-  check(!data.transactions.some(t=>t.assetId===id)&&!data.reviews.some(t=>t.assetId===id),'Account has linked transactions. Deactivate it in Master Data instead.')
+  check(!data.transactions.some(t=>t.assetId===id||t.holdingId===id)&&!data.reviews.some(t=>t.assetId===id),'Account has linked transactions. Deactivate it in Master Data instead.')
   return { ...data, assets: remove(data.assets, id) }
 }
 
@@ -455,7 +464,7 @@ function finance(data,f){
 }
 
 // Master records belong to the signed-in workspace. Accounting keys stay stable.
-const baseTypes={income:'Income',expense:'Expense',transfer:'Transfer',lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment'}
+const baseTypes={investment:'Investment',redemption:'Investment Redemption',income:'Income',expense:'Expense',transfer:'Transfer',lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment'}
 export function catalog(d,g){
   const saved=(d.masters||[]).filter(m=>m.group===g)
   let base=[]
@@ -562,4 +571,91 @@ function transfer(d,f){
   check(id!==other&&!d.transactions.some(t=>[id,other].includes(t.id)),'Duplicate transfer.')
   const common={date:f.date,amount:f.amount,currency:a.currency,source:'manual',category:'Transfer',transferId:id}
   return {...d,transactions:[{...common,id,type:'transferOut',assetId:a.id,title:'To '+b.name},{...common,id:other,type:'transferIn',assetId:b.id,title:'From '+a.name},...d.transactions]}
+}
+
+export const investmentAsset=a=>!a.agreement&&!['Bank','Cash','Credit card','Loan'].includes(a.kind)
+export function sipHint(t){
+  const text=[t.title,t.category,t.description].join(' ')
+  return t.type==='expense'&&!t.agreementId&&!/\b(fees?|tax|charges?|penalty|failed|brokerage|reversal|refund|bounce|cancelled)\b/i.test(text)&&/\b(?:sips?|systematic investment(?: plan)?)\b/i.test(text)
+}
+export function sipChoices(data,t){
+  if(t.type!=='expense'||!validDate(t.date)||!t.amount)return []
+  return data.assets.flatMap(a=>a.currency!==t.currency||!isSip(a)?[]:(a.sips||[]).flatMap((p,j)=>
+    p.status==='Active'&&p.due&&p.amount===t.amount&&Math.abs(Date.parse(p.due)-Date.parse(t.date))<=7*86400000?[{a,p,j}]:[]))
+}
+export function investmentTotals(data,code,month){
+  let paid=0,redeemed=0,realized=0,unknown=0
+  for(const t of data.transactions){
+    if(t.currency!==code||!t.date.startsWith(month))continue
+    if(t.type==='investment')paid=add(paid,cents(t.amount))
+    if(t.type==='redemption'){
+      redeemed=add(redeemed,cents(t.amount))
+      if(t.cost==null)unknown++
+      else realized=add(realized,cents(t.amount)-cents(t.cost))
+    }
+  }
+  return {paid:paid/100,redeemed:redeemed/100,realized:realized/100,unknown}
+}
+function reclassify(data,f){
+  fields(f,['op','ids'])
+  check(Array.isArray(f.ids)&&f.ids.length>0&&f.ids.length<=300,'Select 1–300 existing payments.')
+  const ids=new Set(f.ids.map(uuid))
+  check(ids.size===f.ids.length,'Duplicate selection.')
+  const transactions=data.transactions.map(t=>{
+    if(!ids.delete(t.id))return t
+    check(t.type==='expense'&&!t.agreementId&&!t.transferId,'Choose only existing SIP expenses.')
+    return {...t,type:'investment',category:'SIP',previousCategory:t.category,reclassified:true}
+  })
+  check(!ids.size,'Refresh before moving these payments.')
+  return {...data,transactions}
+}
+function invest(data,f){
+  fields(f,['op','id','type','account','holding','date','amount','cost','title','source','review','existing','plan','due','value','units','distinct','pending'])
+  const id=uuid(f.id),holding=uuid(f.holding),sale=f.type==='redemption'
+  check(sale||f.type==='investment','Select an investment or redemption.')
+  const a=data.assets.find(x=>x.id===holding&&investmentAsset(x))
+  check(a&&validDate(f.date)&&f.date<=dubaiToday()&&cents(f.amount)>0,'Check the holding, payment date and amount.')
+  const account=data.assets.find(x=>x.id===uuid(f.account)&&accounts.includes(x.kind)&&!x.inactive)
+  check(account&&account.currency===a.currency,'Select a matching active account.')
+  const old=data.transactions.find(t=>t.id===id)
+  if(f.existing){
+    check(old&&!old.agreementId&&!old.transferId&&!old.sipDue&&old.type!=='redemption'&&
+      (sale?old.type==='income':['expense','investment'].includes(old.type))&&
+      old.currency===a.currency&&old.date===f.date&&old.amount===f.amount&&old.assetId===account.id&&
+      (!old.holdingId||old.holdingId===a.id),'The existing payment must match the account, currency, date and amount.')
+  }else{
+    check(!old,'Payment already recorded.')
+    const similar=data.transactions.filter(t=>t.assetId===account.id&&t.currency===a.currency&&t.amount===f.amount&&t.date===f.date&&
+      (sale?['income','redemption']:['expense','investment']).includes(t.type))
+    check(!similar.some(t=>t.holdingId===holding&&t.type===f.type),'Already recorded for this holding, account, date and amount.')
+    check(!similar.length||f.distinct===true,'A matching debit or credit exists. Reuse it or confirm a separate transaction.')
+  }
+  const review=f.review?data.reviews.find(r=>r.id===uuid(f.review)):null
+  check(!f.review||review,'Alert already reviewed.')
+  const source=old?.source||review?.source||f.source||'manual'
+  check(['manual','image','sms','gmail'].includes(source),'Invalid source.')
+  const item={...old,id,type:f.type,holdingId:a.id,assetId:account.id,currency:a.currency,date:f.date,amount:f.amount,source,
+    title:old?.title||label(f.title||a.name,'description'),category:isSip(a)?'SIP':a.kind==='Fund'?'Lump sum':a.kind}
+  if(old&&old.type!==f.type)item.previousCategory=old.category
+  if(sale&&f.cost!=null){check(cents(f.cost)>=0,'Enter the cost of the portion sold.');item.cost=f.cost}
+  let next=data
+  if(f.plan!=null){
+    const p=a.sips?.[f.plan]
+    check(!sale&&isSip(a)&&p&&p.due===f.due&&p.amount===f.amount&&Math.abs(Date.parse(f.due)-Date.parse(f.date))<=7*86400000,'Check the plan, instalment amount and payment date.')
+    next=apply(data,{op:'sip',id:a.id,plan:f.plan,due:f.due,value:f.value,units:f.units})
+    item.sipDue=f.due;item.plan=f.plan
+    const history=next.assets.find(x=>x.id===a.id).sips[f.plan].history
+    history.at(-1).transactionId=id
+  }else{
+    let value=f.value,navHolding=a.navHolding
+    if(navHolding){
+      check(Number.isFinite(f.units)&&f.units>=0&&f.units<1e9&&Math.round(f.units*1e6)/1e6===f.units,'Enter total units after this transaction.')
+      navHolding={...navHolding,units:f.units}
+      value=Math.round(f.units*navHolding.nav*100)/100
+    }
+    check(cents(value)>=0,'Check the holding value after this transaction.')
+    next={...data,assets:data.assets.map(x=>x===a?{...a,value,...(navHolding?{navHolding}:{})}:x)}
+  }
+  if(f.pending&&a.navHolding&&!sale)item.pendingUnits=true
+  return {...next,transactions:upsert(data.transactions,item),reviews:review?remove(data.reviews,review.id):data.reviews}
 }

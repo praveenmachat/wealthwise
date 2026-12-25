@@ -1,5 +1,5 @@
 import {icon as i} from './icons.mjs'
-import {masterName,installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {investmentTotals,masterName,installment,currencies,totals,balance,monthlyDate,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -158,17 +158,38 @@ export function rows(s,items,asset=false){
   if(!items.length)return `<div class="empty">${i(asset?'wallet':'flow',26)}<strong>${asset?'No assets in '+s.currency:'No matching transactions'}</strong>
     <button data-act="${asset?'asset':'entry'}" class="textbtn">${asset?'Add an asset':'Add a transaction'} ${i('right',16)}</button></div>`
   return items.map(it=>{
-    const incoming=['income','borrow','collect','transferIn'].includes(it.type)
+    const incoming=['income','borrow','collect','transferIn','redemption'].includes(it.type)
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
     const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.typeId&&masterName(s.data,'types',it.typeId),it.category,it.methodId&&masterName(s.data,'methods',it.methodId),a?.name,it.source==='gmail'?'Gmail':''].filter(Boolean).join(' · ')
-    return `<button class="row" data-act="${it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'}" data-id="${esc(it.agreementId||it.id)}">
+    return `<button class="row" data-act="${['investment','redemption'].includes(it.type)?'investDetails':it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'}" data-id="${esc(it.agreementId||it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
       <strong class="${!asset&&incoming?'green':''}">${asset?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${i('right',15)}
     </button>`
   }).join('')
+}
+function investingPanel(s,t,fmt){
+  const values={paid:0,redeemed:0,realized:0}
+  let unknown=0
+  for(const code of s.fx?currencies:[s.currency]){
+    const part=investmentTotals(s.data,code,s.month)
+    for(const k in values)values[k]+=convert(s,part[k],code)
+    unknown+=part.unknown
+  }
+  const surplus=t.income-t.expense-values.paid+values.redeemed
+  const rate=n=>s.mask?'••':t.income>0?(100*n/t.income).toFixed(1)+'%':'—'
+  const link=(type,label,v)=>`<button data-tab="flow" data-target="entries" data-filter="${type}" class="dashLine"><span>${label}</span><b>${fmt(v)}</b>${i('right',16)}</button>`
+  return `<section class="card investmentSummary"><div class="line"><h2>Investments</h2><small>${monthName(s.month)} · ${s.currency}</small></div>
+    ${link('investment','Contributions',values.paid)}
+    ${link('redemption','Redemptions',values.redeemed)}
+    ${link('redemption','Realised gain / loss',values.realized)}
+    ${unknown?'<small>Excludes sales with unknown cost.</small>':''}
+    ${link('','Available surplus',surplus)}
+    <div class="line"><small>Savings rate · ${rate(t.income-t.expense)}</small><small>Investment rate · ${rate(values.paid)}</small></div>
+    <small>Surplus = income − expenses − contributions + redemptions.</small>
+    ${s.tab==='flow'?'<button class="textbtn" data-act="sipReview">Review SIP expenses · All months</button>':''}</section>`
 }
 function overview(s,t,assets,fmt){
   const month=monthName(s.month)
@@ -195,10 +216,10 @@ function overview(s,t,assets,fmt){
   return `<div class="dashTiles">
     ${tile('Total assets',t.assets,'assets','Current','balances')}
     ${tile('Liabilities',t.liabilities,'assets','Current','debts')}
-    ${tile('Net cash flow',t.income-t.expense,'flow',month,'entries')}
+    ${tile('Before investments',t.income-t.expense,'flow',month,'entries')}
     </div>
     <div class="grid lower overview"><div class="dashStack">
-      ${trend(s,t,fmt)}
+      ${trend(s,t,fmt)}${investingPanel(s,t,fmt)}
       <section class="card"><div class="line"><h2>Spending by category</h2><button class="textbtn" data-tab="flow" data-filter="expense" data-target="entries">View all ${i('right',16)}</button></div>
       <small>${month} · ${s.currency}</small>
       ${categories.slice(0,6).map(([name,v])=>`<button class="dashLine spend" data-tab="flow" data-filter="expense" data-category="${esc(name)}" data-target="entries"><span>${esc(name)}</span><b>${fmt(v)}</b>${i('right',16)}<span class="spendBar" style="width:${s.mask||!t.expense?0:100*v/t.expense}%"></span></button>`).join('')||'<p>No expenses recorded for this month.</p>'}</section>
@@ -266,7 +287,7 @@ export function screen(s){
   const fmt=n=>s.mask?'••••':displayMoney(s,n)
   const here=s.tab,home=here==='home',asset=here==='assets',n=s.data.reviews.length
   const tab=nav.find(l=>l[0]===here)
-  const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Net cash flow',t.income-t.expense]]
+  const stats=asset?[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]:[['Income',t.income],['Expenses',t.expense],['Before investments',t.income-t.expense]]
   return `<header><div class="wrap head">${brand}<nav>${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
     <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}<button type="button" aria-label="Help & user guide" title="Help & user guide" data-act="help" class="helpLaunch"><span aria-hidden="true">?</span><b>Help</b></button><button aria-label="Settings" title="Settings" data-act="profile" class="avatar" style="font-size:23px">⚙︎</button></div></div></header>
     <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
@@ -280,10 +301,10 @@ export function screen(s){
     })).join('')}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>
-    ${financePanel(s,assets,fmt)}${asset?'':imports(s)}
+    ${asset?'':investingPanel(s,t,fmt)}${financePanel(s,assets,fmt)}${asset?'':imports(s)}
     ${asset?`<div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `<section class="card"><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search transactions" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
-      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['lend','Lent'],['borrow','Borrowed'],['collect','Received principal'],['repay','Paid principal']],s.filter)}</select></div>
+      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Lent'],['borrow','Borrowed'],['collect','Received principal'],['repay','Paid principal']],s.filter)}</select></div>
       ${s.category?`<button class="textbtn" data-act="clearCategory">Clear category · ${esc(s.category)} ×</button>`:''}<div id="results">${rows(s,filtered(s))}</div></section>`}`}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }

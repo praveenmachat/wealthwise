@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { parseHTML } from 'linkedom'
 import { parseAlert } from '../web/parse.mjs'
-import { warningsFor } from '../web/ledger.mjs'
+import { warningsFor, sipHint, sipChoices } from '../web/ledger.mjs'
 
 // Strict address syntax also prevents additional search expressions in the query.
 export function selectedSenders(values) {
@@ -89,6 +89,10 @@ export function ingest(data, connection, mail) {
     warnings.push(...warningsFor(data, { ...item, date, type, amount, currency }, balance))
     if (data.reviews.some(t => t.type === type && t.amount === amount && t.date === date && t.currency === currency))
       warnings.push('A similar alert is waiting for review. Check for a duplicate.')
+  }
+  if(sipHint({...alert,description:subject+' '+text})||sipChoices(data,alert).length){
+    alert.sipCandidate=true
+    warnings.push('Possible SIP debit. Match the investment before saving.')
   }
   if (connection.auto && alert.confidence === 'high' && !warnings.length && type && amount > 0 && date) {
     data.transactions.unshift({ ...item, type, title, category, amount, date, currency })

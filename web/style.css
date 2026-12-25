@@ -278,3 +278,10 @@ main section,.callout,.assetGroup,.stats{scroll-margin-top:15px}
  .title:has(+ .dashTiles){flex-direction:row;align-items:center;flex-wrap:wrap}
  .title:has(+ .dashTiles)>.line{width:auto}
 }
+
+.investmentSummary>.line:not(:first-child){margin:15px 0 8px;flex-wrap:wrap}
+.investmentSummary>.textbtn{margin-top:14px;display:flex}
+.investmentSummary>small,.sipCandidates small{display:block}
+.sipCandidates{max-height:42vh;overflow:auto}
+.sipCandidates label.check{padding:13px 2px;border-top:1px solid var(--border);overflow-wrap:anywhere}
+#investBooking select{max-width:100%;min-width:0}

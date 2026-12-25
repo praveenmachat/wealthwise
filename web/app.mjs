@@ -1,5 +1,5 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {catalog,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {esc,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
@@ -126,12 +126,16 @@ async function save(action){
   apply(s.data,action)
   const row=await api('ledger',{revision:s.revision,action})
   Object.assign(s,row)
+  if(action.op==='invest'||action.op==='moveSips'){
+    if(action.date)s.month=action.date.slice(0,7)
+    s.filter=action.type||'investment';s.category='';s.q=''
+  }
   if(action.item){
     if(action.item.date)s.month=action.item.date.slice(0,7)
     s.q='';s.category='';s.filter=''
   }
   sheet.close();draw()
-  notify(action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -150,16 +154,8 @@ function emiForm(a){
     ${btn('I confirm this EMI was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'emi',id:a.id,due,value:Number(f.value)}))
 }
 function sipForm(a,j){
-  const p=a?.sips?.[j]
-  if(!p||!sipDue(p))throw Error('This SIP instalment is no longer due. Refresh to check.')
-  const possible=s.data.transactions.filter(t=>t.currency===a.currency&&t.type==='expense'&&t.amount===p.amount&&Math.abs(Date.parse(t.date)-Date.parse(p.due))<=7*86400000)
-  modal('Confirm SIP payment',`<form>
-    <b>${esc(a.name)} · ${esc(p.due)}</b>
-    <p>Was the SIP instalment of ${esc(a.currency)} ${money(p.amount,a.currency)} paid?</p>
-    <p>${possible.length?'Possible matching expenses: '+possible.map(t=>esc(t.title)+' ('+esc(t.date)+')').join(', '):'No matching expense found within 7 days. Verify payment with your bank.'}</p>
-    ${a.navHolding?input('units','Total allotted units after this payment',a.navHolding.units,'type="number" step="0.000001" min="0" required inputmode="decimal"')+ '<small>Enter the total units shown in your fund statement, including the new instalment. If the new units have not been allotted yet, retain the existing total and edit the units once they appear. If they were already included, do not add them a second time. NAV is fetched automatically.</small>':input('value','Current fund value after payment ('+a.currency+')',Number((a.value+p.amount).toFixed(2)),amount+' min="0"')+'<small>Verify this balance against your statement. Link the AMFI scheme and units to enable automated NAV valuation.</small>'}
-    <small>Confirmation updates the fund and schedule only. Record the bank debit separately if missing.</small>
-    ${btn('I confirm this SIP was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'sip',id:a.id,plan:j,due:p.due,...(a.navHolding?{units:Number(f.units)}:{value:Number(f.value)})}))
+  if(!a?.sips?.[j]||!sipDue(a.sips[j]))throw Error('Refresh the SIP schedule.')
+  investmentForm(a,{},false,false,j)
 }
 function sipSetupForm(a,j){
   const p=a?.sips?.[j]
@@ -389,12 +385,14 @@ function entryForm(t={},review=false){
   const key=editing?t.id:id()
   const date=t.date||((t.source||s.month===today().slice(0,7))?today():s.month+'-01')
   const warnings=[...new Set(t.warnings||[])]
+  const possible=sipChoices(s.data,t)
+  if(t.sipCandidate||sipHint(t)||possible.length)warnings.push('Possible SIP. Choose Investment to confirm.'+(possible.length?' Suggested funds · '+possible.map(({a})=>a.name).join(', '):''))
   if(t.last4&&!account)warnings.push('No unique match for ••'+t.last4+'. Choose an account or save to cash flow only.')
   const itemType=t.type||(!t.source?'expense':'')
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
     <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
-      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name])],itemType)}
+      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id)||(!editing||t.assetId)&&['investment','redemption'].includes(r.id)&&(!editing||(t.type==='expense'?r.id==='investment':r.id==='redemption')))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name])],itemType)}
       ${select('typeId','Custom transaction type',[['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===kind&&(!m.inactive||m.id===t.typeId)).map(m=>[m.id,m.name])],t.typeId)}
       ${select('methodId','Payment method',[['','Unspecified'],...catalog(s.data,'methods').filter(m=>!m.inactive||m.id===t.methodId).map(m=>[m.id,m.name])],t.methodId)}
       <div class="pair">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
@@ -425,12 +423,18 @@ function entryForm(t={},review=false){
     })
   const form=$('#entryForm')
   form.elements.type.required=true
+  form.elements.type.onchange=()=>{
+    const kind=form.elements.type.value
+    if(!['investment','redemption'].includes(kind))return
+    const f=Object.fromEntries(new FormData(form))
+    investmentPicker(editing?t:{...t,title:f.title,amount:Number(f.amount)||null,date:f.date,currency:f.currency,assetId:f.assetId||null},review,kind==='redemption')
+  }
   form.dataset.category=form.elements.category.value
 }
 function parseText(value,source){
   const draft=parseAlert(value,{source,today:today(),currency:s.currency})
   if(draft.confidence==='ignore')throw new Error(draft.warnings[0])
-  entryForm({...draft,source})
+  entryForm({...draft,source,sipCandidate:sipHint({...draft,description:value})})
 }
 function smsForm(){
   modal('Paste SMS',`<form><label>Bank or credit card message<textarea name="message" id="smsText" autocomplete="off" spellcheck="false" rows="6" required maxlength="16000" placeholder="Paste one completed transaction here"></textarea></label>
@@ -646,6 +650,9 @@ async function click(b){
       a.href=URL.createObjectURL(new Blob([JSON.stringify(s.data)],{type:'application/json'}))
       a.download='WealthWise-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);break
     }
+    case 'sipReview':sipReview();break
+    case 'investDetails':investmentDetails(s.data.transactions.find(t=>t.id===key));break
+    case 'undoSip':if(confirm('Restore the original expense without changing the bank balance?'))await save({op:'undoSip',id:key});break
     case 'showTransfer':{
       const x=s.data.transactions.find(t=>t.id===key)
       modal('Transfer',s.data.transactions.filter(t=>t.transferId===x.transferId).map(t=>'<p>'+esc(t.title)+' · '+t.date+' · '+t.currency+' '+money(t.amount,t.currency)+'</p>').join(''));break
@@ -896,4 +903,124 @@ function transferForm(){
   modal('Transfer',`<form><small>Between accounts of the same currency. Both sides are recorded together and excluded from income and expenses.</small>
     ${select('from','From',list)}${select('to','To',list)}${input('amount','Amount','',amount+' min="0.01"')}${input('date','Date',today(),'type="date" required')}${btn('Record transfer')}</form>`,
     f=>save({...f,op:'transfer',id:id(),other:id(),amount:Number(f.amount)}))
+}
+
+function sipReview(){
+  const rows=s.data.transactions.filter(t=>t.type==='expense'&&!t.agreementId&&!t.transferId)
+    .sort((a,b)=>Number(sipHint(b))-Number(sipHint(a))||b.date.localeCompare(a.date))
+  const funds=s.data.assets.filter(isSip)
+  const optionsFor=t=>{
+    const label=sipHint(t)?'SIP wording':funds.some(a=>a.currency===t.currency&&a.sips?.some(p=>p.amount===t.amount))?'Amount matches a plan':'Other expense'
+    const account=s.data.assets.find(a=>a.id===t.assetId)?.name||'Unlinked'
+    return `<label class="check" data-suggested="${sipHint(t)?'yes':'no'}"><input type="checkbox" value="${esc(t.id)}"><span><b>${esc(t.title)}</b> · ${esc(t.category)}<br>${t.date} · ${t.currency} ${money(t.amount,t.currency)} · ${esc(account)}<small>${label}</small></span></label>`
+  }
+  modal('Review SIP expenses',`<form id="sipMove"><small>All months · ${rows.filter(sipHint).length} with SIP wording out of ${rows.length} expenses. Select confirmed contributions only. Exclude charges and failed debits.</small>
+    ${input('query','Search expenses','','type="search" placeholder="Fund, account, amount or date"')}
+    <label class="check"><input type="checkbox" id="sipOnly" ${rows.some(sipHint)?'checked':''}> Only entries with SIP wording</label>
+    <div class="sipCandidates">${rows.map(optionsFor).join('')}</div>
+    <small id="moveSummary" role="status"></small><small>Keeps the same IDs, amounts, dates, account balances and holdings. Does not advance SIP dates.</small>
+    ${btn('Move selected to investments')}</form>`,async()=>{
+      const ids=selected().map(t=>t.id)
+      if(!ids.length)throw Error('Select at least one payment.')
+    const updated=apply(s.data,{op:'moveSips',ids})
+    if(updated.transactions.length!==s.data.transactions.length||updated.transactions.some((t,i)=>t.id!==s.data.transactions[i].id)||s.data.assets.some(a=>balance(s.data,a)!==balance(updated,a)))throw Error('Balance verification failed. No changes made.')
+      if(!confirm('Reclassify '+ids.length+' existing expenses as SIP investments? No additional bank debit or fund value will be posted.'))return
+      const revision=s.revision
+    await save({op:'moveSips',ids})
+    if(revision+1===s.revision&&ids.every(key=>s.data.transactions.some(t=>t.id===key&&t.type==='investment'))&&updated.transactions.length===s.data.transactions.length&&s.data.assets.every(a=>balance(s.data,a)===balance(updated,a)))notify(ids.length+' moved · count and balances verified.')
+    })
+  const form=$('#sipMove'),boxes=[...form.querySelectorAll('.sipCandidates input')]
+  const selected=()=>rows.filter((_,i)=>boxes[i].checked)
+  function update(){
+    const q=form.elements.query.value.trim().toLowerCase().replaceAll(',','')
+    for(const box of boxes){
+      const l=box.parentElement
+      l.hidden=($('#sipOnly').checked&&l.dataset.suggested!=='yes')||!l.textContent.toLowerCase().replaceAll(',','').includes(q)
+    }
+    const totals=new Map()
+    for(const t of selected())totals.set(t.currency,(totals.get(t.currency)||0)+Math.round(t.amount*100))
+    $('#moveSummary').textContent=selected().length+' selected across all filters · '+[...totals].map(([c,n])=>c+' '+money(n/100,c)).join(' · ')
+  }
+  form.oninput=update;update()
+}
+function investmentDetails(t){
+  const asset=s.data.assets.find(a=>a.id===t.holdingId),account=s.data.assets.find(a=>a.id===t.assetId)
+  modal(t.type==='investment'?'Investment':'Investment Redemption',`<div class="stack"><b>${esc(t.title)}</b><span>${esc(t.category)} · ${t.date} · ${t.currency} ${money(t.amount,t.currency)}</span>
+    <small>${esc(account?.name||'No account')} · ${esc(asset?.name||'Historical classification only')}</small>
+    ${t.sipDue?'<small>Confirmed instalment · '+esc(t.sipDue)+'</small>':''}
+    ${t.pendingUnits?'<small>Units were pending at entry. Check total allotted units in Assets.</small>':''}
+    ${t.type==='redemption'?'<p>Realised gain / loss · '+(t.cost==null?'Cost not supplied':money(t.amount-t.cost,t.currency))+'</p>':''}
+    ${t.reclassified&&!t.holdingId?erase('undoSip',t.id,'Restore original expense'):''}
+    ${btn('Close','close','secondary')}</div>`)
+}
+function investmentPicker(t={},review=false,sale=false){
+  const code=t.currency||s.currency,assets=s.data.assets.filter(investmentAsset).sort((a,b)=>Number(b.currency===code)-Number(a.currency===code))
+  const matches=sipChoices(s.data,t)
+  const choices=[['','Choose a holding'],...assets.map(a=>[a.id,a.name+' · '+a.currency])]
+  modal(sale?'Investment Redemption':'Investment',`<form>${select('holding','Existing holding',choices,matches.length===1?matches[0].a.id:'')}
+    <small>Create any missing holding in Asset management first. For an existing balance, do not add it twice.</small>
+    ${btn('Continue')}</form>`,f=>{
+    const a=assets.find(x=>x.id===f.holding)
+    if(!a)throw Error('Select a holding.')
+    if(t.source&&t.currency&&a.currency!==t.currency)throw Error('Alert and holding currencies must match.')
+    investmentForm(a,t,review,sale)
+  })
+}
+function investmentForm(a,t={},review=false,sale=false,forced=null){
+  const code=a.currency,tracked=a.navHolding
+  const plans=(a.sips||[]).map((p,j)=>({p,j})).filter(({p})=>!sale&&sipDue(p))
+  const match=plans.filter(({p})=>p.amount===t.amount&&Math.abs(Date.parse(t.date)-Date.parse(p.due))<=7*86400000)
+  const pre=forced??(match.length===1?match[0].j:null)
+  const debit=s.data.transactions.filter(x=>x.currency===code&&x.assetId&&!x.agreementId&&!x.sipDue&&
+    (sale?x.type==='income':x.type==='expense'||x.type==='investment'&&(!x.holdingId||x.holdingId===a.id)))
+  const acct=s.data.assets.filter(b=>['Bank','Cash','Credit card'].includes(b.kind)&&b.currency===code&&!b.inactive)
+  const account=t.assetId||matchAsset(s.data,t)?.id
+  const due=pre==null?null:a.sips[pre],date=t.date||due?.due||today()
+  const same=x=>x.amount===(t.amount||due?.amount)&&Math.abs(Date.parse(x.date)-Date.parse(date))<=7*86400000
+  const candidates=debit.filter(same)
+  const existing=!review&&t.id&&debit.some(x=>x.id===t.id)?t.id:''
+  if(!review&&t.id&&s.data.transactions.some(x=>x.id===t.id)&&!existing)throw Error('Select the original account currency.')
+  const title=sale?'Investment Redemption':'Investment'
+  modal(title,`<form id="investBooking"><b>${esc(a.name)} · ${code}</b>
+    ${plans.length?select('plan','SIP instalment',[['','Separate purchase · no schedule change'],...plans.map(({j,p})=>[String(j),'Plan '+(j+1)+' · '+p.due+' · '+money(p.amount,code)])],pre==null?'':String(pre)):''}
+    ${candidates.length?'<small class="warn">Possible matching payment found. Reuse it if it is the same debit or credit.</small>':''}
+    ${select('reuse','Bank entry',[['','Record a new payment'],...debit.sort((x,y)=>Number(same(y))-Number(same(x))).map(x=>[x.id,x.date+' · '+money(x.amount,code)+' · '+x.title+' · '+(acct.find(b=>b.id===x.assetId)?.name||'')])],existing)}
+    ${select('account','Account',[['','Choose account'],...acct.map(b=>[b.id,b.name])],account)}
+    ${input('title','Description',t.title||a.name,'required maxlength="120"')}
+    <div class="pair">${input('amount',sale?'Proceeds':'Contribution',t.amount??due?.amount,amount+' min="0.01"')}${input('date','Payment date',date,'type="date" required max="'+today()+'"')}</div>
+    ${sale?input('cost','Original cost of portion sold (optional)','',amount.replace('required','')+' min="0"')+'<small>Realised gain = proceeds less cost. Record brokerage separately as an expense.</small>':''}
+    ${tracked?input('units','Total allotted units after payment',tracked.units,'type="number" min="0" step="0.000001" required')+
+      '<small>Enter the total from the statement, including this trade. The latest available NAV is applied. If allotment is pending, leave units unchanged and update them in Assets later.</small>':
+      input('value','Total holding value after payment',a.value,amount+' min="0"')+'<small>Current value '+money(a.value,code)+'. Confirm the new total, including this trade. Keep the value unchanged if already reflected.</small>'}
+    <small id="tradePreview"></small>
+    ${btn(sale?'Confirm redemption':'Confirm investment')}${btn('Cancel','close','secondary')}</form>`,async f=>{
+    const old=debit.find(x=>x.id===(existing||f.reuse))
+    const plan=forced??(f.plan?Number(f.plan):null)
+    const amountPaid=old?.amount??Number(f.amount),paymentDate=old?.date||f.date
+    const action={op:'invest',type:sale?'redemption':'investment',holding:a.id,id:old?.id||id(),existing:!!old,source:t.source||'manual',
+      review:review?t.id:null,account:old?.assetId||f.account,amount:amountPaid,date:paymentDate,title:old?.title||f.title,
+      cost:f.cost?Number(f.cost):null,plan,due:plan==null?null:a.sips[plan].due,
+      ...(tracked?{units:Number(f.units),pending:!sale&&Number(f.units)===tracked.units}:{value:Number(f.value)})}
+    if(!old&&debit.some(x=>x.amount===amountPaid&&Math.abs(Date.parse(x.date)-Date.parse(paymentDate))<=7*86400000)){
+      if(!confirm('Another payment of this amount exists within seven days. Only continue if this is a different payment.'))return
+      action.distinct=true
+    }
+    if(!old&&!sale&&plans.some(({p})=>p.amount===amountPaid&&Math.abs(Date.parse(p.due)-Date.parse(paymentDate))<=7*86400000)&&plan==null&&!confirm('This looks like a due SIP. Continue without advancing its schedule?'))return
+    if(old&&review&&(old.amount!==t.amount||old.currency!==t.currency||t.assetId&&old.assetId!==t.assetId))throw Error('Choose the matching alert payment.')
+    if(!tracked&&action.value===a.value&&!confirm('Keep the current holding value unchanged? Only confirm if the trade is already reflected.'))return
+    await save(action)
+  })
+  const form=$('#investBooking'),el=form.elements
+  if(forced!=null&&el.plan)el.plan.disabled=true
+  if(existing)el.reuse.disabled=true
+  function preview(){
+    const old=debit.find(x=>x.id===el.reuse.value)
+    for(const k of ['account','title','amount','date'])el[k].disabled=!!old
+    if(old){el.account.value=old.assetId;el.amount.value=old.amount;el.date.value=old.date;el.title.value=old.title}
+    const msg=old?'Existing entry reused. No additional bank movement.':(sale?'Account credit':'Account debit')+' · '+code+' '+money(Number(el.amount.value),code)
+    $('#tradePreview').textContent=msg
+  }
+  el.reuse.onchange=preview;el.amount.oninput=preview
+  if(el.plan)el.plan.onchange=()=>{const p=a.sips[el.plan.value];if(p&&!el.reuse.value){el.amount.value=p.amount;el.date.value=p.due}preview()}
+  preview()
 }
