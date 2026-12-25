@@ -139,7 +139,7 @@ async function save(action){
   sheet.close();draw()
   if(action.op.startsWith('budget'))return notify('Commitments updated. No transaction was added.')
   if(action.op==='editFinance')return notify('Changes saved. Balances updated.')
-  notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & Borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
@@ -756,7 +756,7 @@ document.addEventListener('change',e=>{
       const open=s.data.assets.filter(a=>a.agreement&&a.value>0&&a.kind===(receive?'Other':'Loan'))
       return modal(receive?'Receive repayment':'Make repayment',open.length?
         '<p>Select an outstanding balance</p>'+open.map(a=>`<button class="row" data-act="${mode}" data-id="${esc(a.id)}"><span class="grow">${esc(a.name)} · ${a.agreement.due}</span>${a.currency} ${money(a.value,a.currency)}</button>`).join(''):
-        '<p>No outstanding '+(receive?'lending':'borrowing')+' records. Repayments require an existing agreement.</p>'+btn('Back to transaction','entry','secondary'))
+        '<p>No outstanding '+(receive?'loans to collect':'loans to repay')+'. Repayments require an existing agreement.</p>'+btn('Back to transaction','entry','secondary'))
     }
     if(el.name==='type'&&transactionGroups[el.value]){
       const adding=addingCategory(el.form)
@@ -822,13 +822,13 @@ function agreementDetails(a){
 function financeForm(mode,a,code=s.currency,edit){
   const editing=edit!==undefined,start=['lend','borrow'].includes(mode),loss=mode==='loss'
   const openingOnly=edit===null,needsAccount=!loss&&!openingOnly
-  const title=editing?{lend:'Edit money lent',borrow:'Edit money borrowed',collect:'Edit repayment received',repay:'Edit repayment paid',loss:'Edit write-off',interest:'Edit interest'}[mode]
+  const title=editing?{lend:'Edit loan',borrow:'Edit loan',collect:'Edit repayment received',repay:'Edit repayment paid',loss:'Edit write-off',interest:'Edit interest'}[mode]
     :{lend:'Lend money',borrow:'Borrow money',collect:'Receive repayment',repay:'Make repayment',loss:'Write off bad debt'}[mode]
   const accounts=s.data.assets.filter(b=>(!b.inactive||b.id===edit?.assetId)&&['Bank','Cash'].includes(b.kind)&&(!a||b.currency===a.currency))
     .sort((x,y)=>Number(y.currency===code)-Number(x.currency===code))
     .map(b=>[b.id,b.name+(b.last4?' · '+b.last4:'')+' · '+b.currency+(b.inactive?' · Inactive':'')])
   if(needsAccount&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
-  const g=a?.agreement,amountLabel=mode==='interest'?'Interest amount':loss?'Amount written off':'Principal'
+  const g=a?.agreement,amountLabel=start?(mode==='lend'?(editing?'Amount lent':'Amount to lend'):(editing?'Amount borrowed':'Amount to borrow')):mode==='interest'?'Interest amount':loss?'Amount written off':'Principal'
   const principal=editing?(start?g.original:edit.amount):a?.value??''
   const date=editing?(start?g.date:edit.date):today()
   const dateField=input('date',openingOnly?'Start date':'Transaction date',date,'type="date" required max="'+today()+'"')

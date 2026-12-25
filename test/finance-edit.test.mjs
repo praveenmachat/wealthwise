@@ -156,6 +156,10 @@ test('Ordinary entries display Edit and linked edits target exactly the chosen p
   const parse=html=>parseHTML('<html><body>'+html+'</body></html>').document
   const detail=parse(agreementBody(closed,agreement(closed)))
   assert.equal(detail.querySelector('[data-act="editAgreement"]').dataset.id,start.id)
+  assert.equal(detail.querySelector('[data-act="editAgreement"]').textContent,'Edit loan')
+  assert.match(detail.querySelector('.agreementSummary').textContent,/Amount lent AED 1,000.00/)
+  const borrowing=fixture('borrow')
+  assert.match(parse(agreementBody(borrowing.data,borrowing.agreement(borrowing.data))).querySelector('.agreementSummary').textContent,/Amount borrowed AED 1,000.00/)
   assert.equal(detail.querySelector('[data-act="collect"]'),null)
   assert.deepEqual([...detail.querySelectorAll('[data-act="editFinance"]')].map(el=>el.dataset.id),
     closed.transactions.filter(t=>t.id!==start.event).map(t=>t.id))

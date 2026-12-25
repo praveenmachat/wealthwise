@@ -91,7 +91,7 @@ function displayMoney(s,n){
   return money(n,s.currency)
 }
 function groupKind(s,a){
-  if(a.agreement)return a.kind==='Loan'?'Borrowed':'Money lent'
+  if(a.agreement)return a.kind==='Loan'?'Money borrowed':'Money lent'
   if(a.kind==='Other' && a.categoryId)return s.data.assetCategories?.find(c=>c.id===a.categoryId)?.name||'Other'
   const key=isSip(a)?'SIP':a.kind
   const custom=s.data.masters?.find(r=>r.group==='assets'&&r.id===key)
@@ -222,10 +222,10 @@ function overview(s,t,assets,fmt){
     </div><div class="dashStack">
       ${due.length?'<section class="card"><h2>Needs attention</h2>'+due.join('')+'</section>':''}
       ${allocation(s,assets,fmt)}
-      <section class="card"><div class="line"><h2>Lending &amp; borrowing</h2><small>${s.currency} · Current</small></div>
+      <section class="card"><div class="line"><h2>Lending &amp; Borrowing</h2><small>${s.currency} · Current</small></div>
       ${['Other','Loan'].map((kind,j)=>{
         const value=assets.filter(a=>a.agreement&&a.kind===kind).reduce((n,a)=>n+convert(s,a.value,a.currency),0)
-        return `<button class="dashLine" data-tab="flow" data-target="finance" data-side="${j}"><span>${j?'Borrowed':'Lent'} · Outstanding</span><b>${fmt(value)}</b>${i('right',16)}</button>`
+        return `<button class="dashLine" data-tab="flow" data-target="finance" data-side="${j}"><span>${j?'Money borrowed':'Money lent'} · Outstanding</span><b>${fmt(value)}</b>${i('right',16)}</button>`
       }).join('')}</section>
     </div></div>`
 }
@@ -315,7 +315,7 @@ export function screen(s){
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="flowColumns">${upcomingPanel(s,fmt)}
     <section class="card entries"><div class="line"><h2>Transactions</h2><div class="line"><button class="textbtn" data-act="sipReview" aria-label="Review SIP expenses · All months"><span class="wide">Review SIP expenses · All months</span><span class="mobile">Review SIPs</span></button>${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div></div><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search entries" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
-      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Lent'],['borrow','Borrowed'],['collect','Received principal'],['repay','Paid principal']],s.filter)}</select></div>
+      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Money lent'],['borrow','Money borrowed'],['collect','Principal received'],['repay','Principal paid']],s.filter)}</select></div>
       ${s.category?`<button class="textbtn" data-act="clearCategory">Clear category · ${esc(s.category)} ×</button>`:''}<div id="results">${rows(s,filtered(s))}</div></section></div>${financePanel(s,assets,fmt)}`}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }
@@ -331,10 +331,10 @@ export function agreementBody(data,a){
   const history=data.transactions.filter(t=>t.agreementId===a.id).sort((x,y)=>y.date.localeCompare(x.date))
   return `<div class="stack">
     <div class="line agreementSummary">
-      <div><p>${borrow?'Borrowed':'Lent'} ${a.currency} ${money(g.original,a.currency)}</p>
+      <div><p>${borrow?'Amount borrowed':'Amount lent'} ${a.currency} ${money(g.original,a.currency)}</p>
         <small>Due ${esc(g.due)}${g.rate==null?'':' · '+esc(g.rate)+'% p.a.'}</small>
         <b>${a.value?'Outstanding '+a.currency+' '+money(a.value,a.currency):'Closed'}</b>
-      </div>${action('editAgreement','Edit')}
+      </div>${action('editAgreement','Edit loan')}
     </div>
     ${!a.value?'':`<div class="agreementActions">${borrow?action('repay','Make repayment'):action('collect','Receive repayment')+action('loss','Write off')}</div>`}
     ${history.length?`<section class="loanHistory"><h3>History</h3>${history.map(t=>{
@@ -358,9 +358,9 @@ function financePanel(s,assets,fmt){
     const items=all.filter(a=>a.kind===kind)
     if(!items.length)return ''
     const sum=fn=>fmt(items.reduce((n,a)=>n+convert(s,fn(a),a.currency),0))
-    return `<details class="assetGroup" data-side="${j}" data-kind="finance-${j}"><summary class="row"><span class="grow"><b>${j?'Borrowed':'Lent'} · ${s.currency}</b><small>Total ${sum(a=>a.agreement.original)} · ${j?'Repaid':'Received'} ${sum(a=>s.data.transactions.filter(t=>t.agreementId===a.id&&t.type===(j?'repay':'collect')).reduce((v,t)=>v+t.amount,0))} · Overdue ${sum(a=>overdue(a)?a.value:0)}</small></span><strong>${sum(a=>a.value)}</strong>${i('right',16)}</summary>${rows(s,items,true)}</details>`
+    return `<details class="assetGroup" data-side="${j}" data-kind="finance-${j}"><summary class="row"><span class="grow"><b>${j?'Money borrowed':'Money lent'} · ${s.currency}</b><small>Total ${sum(a=>a.agreement.original)} · ${j?'Repaid':'Received'} ${sum(a=>s.data.transactions.filter(t=>t.agreementId===a.id&&t.type===(j?'repay':'collect')).reduce((v,t)=>v+t.amount,0))} · Overdue ${sum(a=>overdue(a)?a.value:0)}</small></span><strong>${sum(a=>a.value)}</strong>${i('right',16)}</summary>${rows(s,items,true)}</details>`
   }).join('')
-  return `<section class="card" id="finance" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">${esc(masterName(s.data,'types','lend'))}</button><button class="secondary" data-act="borrow">${esc(masterName(s.data,'types','borrow'))}</button></div></div>
+  return `<section class="card" id="finance" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; Borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">${esc(masterName(s.data,'types','lend'))}</button><button class="secondary" data-act="borrow">${esc(masterName(s.data,'types','borrow'))}</button></div></div>
   <small>${all.length?'Outstanding principal · Select a record to view history or record a repayment.':'Money lent counts as an expense. Repayments received count as income.'}</small>
   ${all.filter(a=>a.value&&a.agreement.due<=today()).map(a=>`<button class="callout" data-act="agreement" data-id="${a.id}">${esc(a.name)} · ${overdue(a)?'Overdue':'Due today'} · ${a.agreement.due} · ${a.kind==='Loan'?'Make':'Receive'} repayment</button>`).join('')}${groups}</section>`
 }
