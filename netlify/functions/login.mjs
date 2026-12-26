@@ -2,7 +2,7 @@ import { startLogin, logout } from '../../server/login.mjs'
 
 export default async req => {
   try {
-    if (req.method === 'GET') return startLogin()
+    if (req.method === 'GET') return startLogin(req)
     if (req.method === 'POST') return logout(req)
     return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } })
   } catch {

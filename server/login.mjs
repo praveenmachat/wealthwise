@@ -1,4 +1,5 @@
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { shortcutAction, shortcutFromQuery } from '../web/launch.mjs'
 
 const sessionSeconds = 30 * 86400
 const loginSeconds = 600
@@ -129,8 +130,11 @@ function redirect(url, cookies) {
   return new Response(null, { status: 303, headers })
 }
 
-export function startLogin() {
+export function startLogin(req) {
   const state = 'login_' + random(), verifier = random()
+  // The only supported return target is an allowlisted, blank app shortcut.
+  // Do not send it to Google or accept an arbitrary return URL.
+  const action = req ? shortcutFromQuery(new URL(req.url).searchParams) : ''
   const query = new URLSearchParams({
     client_id: required('GOOGLE_CLIENT_ID'), response_type: 'code', redirect_uri: redirectUri(),
     scope: 'openid email', access_type: 'online', prompt: 'select_account', include_granted_scopes: 'false',
@@ -139,7 +143,7 @@ export function startLogin() {
   // Account selection starts a fresh sign-in; never fall back to a previous
   // user's session in this browser if Google rejects the new attempt.
   return redirect('https://accounts.google.com/o/oauth2/v2/auth?' + query, [
-    issue(loginName, state + '.' + verifier, loginSeconds),
+    issue(loginName, state + '.' + verifier + (action ? '.' + action : ''), loginSeconds),
     cookie(sessionName, '', 0), cookie(betaSessionName, '', 0), cookie(legacySessionName, '', 0), cookie('__Host-ww3gmail', '', 0)
   ])
 }
@@ -154,7 +158,8 @@ export async function finishLogin(req) {
   const params = new URL(req.url).searchParams, code = params.get('code')
   const cookies = [cookie(loginName, '', 0)]
   try {
-    const [state, verifier] = read(req, loginName)
+    // Older two-part cookies remain valid for sign-ins already in progress.
+    const [state, verifier, pendingAction] = read(req, loginName)
     if (!code || !verifier || params.get('state') !== state) throw invalid()
     const tokens = await google('https://oauth2.googleapis.com/token', {
       method: 'POST', body: new URLSearchParams({
@@ -171,7 +176,8 @@ export async function finishLogin(req) {
     authorizedIdentity(email, user.sub)
     cookies.push(issue(sessionName, 'v3.' + Buffer.from(email).toString('base64url') + '.' + user.sub + '.' + random(), sessionSeconds))
     cookies.push(cookie(betaSessionName, '', 0), cookie(legacySessionName, '', 0), cookie('__Host-ww3gmail', '', 0))
-    return redirect(origin() + '/', cookies)
+    const action = shortcutAction(pendingAction)
+    return redirect(origin() + '/' + (action ? '?action=' + action : ''), cookies)
   } catch {
     // Never reflect a Google code, email, API message or cookie into the URL.
     return redirect(origin() + '/?login=error', cookies)

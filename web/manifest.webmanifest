@@ -28,20 +28,20 @@
   ],
   "shortcuts": [
     {
+      "name": "Add expense",
+      "url": "/?action=expense"
+    },
+    {
+      "name": "Add income",
+      "url": "/?action=income"
+    },
+    {
       "name": "Paste SMS",
       "url": "/?action=sms"
     },
     {
       "name": "Scan image",
       "url": "/?action=image"
-    },
-    {
-      "name": "Add transaction",
-      "url": "/?action=entry"
-    },
-    {
-      "name": "Assets",
-      "url": "/?action=assets"
     }
   ]
 }

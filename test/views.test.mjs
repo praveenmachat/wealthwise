@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { parseHTML } from 'linkedom'
 import { randomUUID } from 'node:crypto'
 import { emptyState } from '../web/ledger.mjs'
@@ -37,7 +38,10 @@ test('all three tabs are navigable from empty workspaces and expose install and 
       assert.ok(doc.querySelector('main [data-tab="flow"]'))
     }else assert.ok(doc.querySelector(tab === 'assets' ? 'button[data-act="asset"]' : 'button[data-act="entry"]'))
     assert.equal(doc.querySelector('[data-act="reviews"]'), null)
+    if (tab !== 'flow') assert.equal(doc.querySelector('.quickEntry'), null)
     if (tab === 'flow') {
+      assert.deepEqual(contents(doc, '.quickEntry button'), ['Add expense', 'Add income'])
+      assert.deepEqual(Array.from(doc.querySelectorAll('.quickEntry button'), el=>el.dataset.act), ['expense','income'])
       for (const action of ['sms', 'image', 'mail']) assert.ok(doc.querySelector('[data-act="' + action + '"]'))
       assert.match(doc.querySelector('[data-act="mail"]').textContent, /connect bank alerts/i)
     }
@@ -74,7 +78,7 @@ test('asset values and cash flow summaries include linked transactions and suppo
   assert.deepEqual(contents(assets, 'button.row strong'), ['2,500.00', '213.15'])
   assert.deepEqual(contents(render({ tab: 'assets', currency: 'INR' }), 'button.row strong'), ['1.23 lakh'])
   const flow = render({ tab: 'flow' })
-  assert.ok(flow.querySelector('.title + .imports'))
+  assert.ok(flow.querySelector('.title + .quickEntry + .imports'))
   assert.deepEqual(Array.from(flow.querySelectorAll('.imports button'),b=>b.dataset.act),['sms','image','mail'])
   assert.ok(flow.querySelector('.imports + .monthlyTotals + [data-act="reviews"] + .flowColumns > .upcoming + .entries #results'))
   assert.ok(flow.querySelector('.flowColumns + #finance'))
@@ -159,6 +163,22 @@ test('login errors, imported titles and live search terms are rendered as text',
   assert.equal(doc.querySelector('#search').value, text)
   assert.deepEqual(contents(doc, '#results .row b'), [text])
   assert.equal(doc.querySelector('[onerror]'), null)
+})
+
+test('mobile shortcuts prioritize new manual entries and only allowed actions continue after sign-in',()=>{
+  const manifest=JSON.parse(readFileSync(new URL('../web/manifest.webmanifest', import.meta.url),'utf8'))
+  assert.deepEqual(manifest.shortcuts.map(({name,url})=>[name,url]),[
+    ['Add expense','/?action=expense'],['Add income','/?action=income'],
+    ['Paste SMS','/?action=sms'],['Scan image','/?action=image']
+  ])
+  for(const action of ['income','expense']){
+    assert.equal(dom(login('',action)).querySelector('.signin').getAttribute('href'),'/api/login?action='+action)
+  }
+  for(const invalid of ['https://invalid.example/','expense&next=external','"><img src=x onerror="bad()">']){
+    const doc=dom(login('',invalid))
+    assert.equal(doc.querySelector('.signin').getAttribute('href'),'/api/login')
+    assert.equal(doc.querySelector('[onerror]'),null)
+  }
 })
 
 test('converts all accounts and activity in both directions without changing original entries',()=>{

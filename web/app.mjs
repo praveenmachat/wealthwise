@@ -5,10 +5,13 @@ import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,tod
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
+import {DEFAULT_TAB,shortcutFromQuery,dispatchShortcut} from './launch.mjs'
 
 const $=selector=>document.querySelector(selector)
 const root=$('#root'),sheet=$('#sheet'),inside=$('#inside'),toast=$('#toast')
-const s={tab:'home',month:today().slice(0,7),currency:'AED',q:'',filter:'',data:null,mail:null,mask:false}
+const query=new URLSearchParams(location.search)
+let pendingShortcut=query.has('login')?'':shortcutFromQuery(query)
+const s={tab:DEFAULT_TAB,month:today().slice(0,7),currency:'AED',q:'',filter:'',data:null,mail:null,mask:false}
 let busy=false,installEvent,noticeTimer,formSubmit,modalSerial=0,sessionEpoch=0
 const sessionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('wealthwise-session-v2'):null
 const id=()=>crypto.randomUUID()
@@ -19,13 +22,16 @@ function notify(message){
 }
 function signedOut(reason=''){
   sessionEpoch++;modalSerial++;formSubmit=null
-  s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab='home';s.mask=false
+  s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab=DEFAULT_TAB;s.mask=false
   clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
-  root.innerHTML=login(reason)
+  root.innerHTML=login(reason,pendingShortcut)
 }
 if(sessionChannel)sessionChannel.onmessage=({data})=>{
-  if(data?.signedOut||(s.accountId&&(data?.accountId?s.accountId!==data.accountId:!!data?.email)))signedOut('Your account changed in another tab. Sign in to continue.')
+  if(data?.signedOut||(s.accountId&&(data?.accountId?s.accountId!==data.accountId:!!data?.email))){
+    pendingShortcut=''
+    signedOut('Your account changed in another tab. Sign in to continue.')
+  }
 }
 async function api(name,payload){
   let response
@@ -566,6 +572,10 @@ async function install(){
   const installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone
   modal('Install WealthWise',installed?'<p>WealthWise is already running as an app.</p>':'<p><b>Android</b><br>Open this page in Chrome. Tap ⋮, then Add to Home screen and Install.</p><p><b>iPhone</b><br>Open in Safari, tap Share, then Add to Home Screen.</p><p>Connect to the internet to open your private data.</p>')
 }
+function openShortcut(action){
+  if(!s.data||!s.accountId)return false
+  return dispatchShortcut(action,{entry:entryForm,sms:smsForm,image:imageForm,assets:()=>{s.tab='assets';draw()}})
+}
 async function click(b){
   const {act,tab,id:key,month}=b.dataset
   if(tab){
@@ -639,6 +649,7 @@ async function click(b){
     case 'prev':case 'next':case 'period':
       s.month=month||shift(s.month,act==='prev'?-1:1);draw();break
     case 'refresh':sheet.close();await reload();notify('Up to date.');break
+    case 'income':case 'expense':openShortcut(act);break
     case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
     case 'navSearch':await navSearch();break
@@ -702,7 +713,7 @@ async function click(b){
     }
     case 'profile':
       modal('Settings',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Master Data','master')}${btn('Help & user guide','help','secondary')}${btn('Manage Gmail','mail','secondary')}${btn('Profile & security','security','secondary')}${btn('Export ledger backup','exportLedger','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
-    case 'logout':await api('login',{});signedOut();sessionChannel?.postMessage({signedOut:true});break
+    case 'logout':pendingShortcut='';await api('login',{});signedOut();sessionChannel?.postMessage({signedOut:true});break
   }
 }
 document.addEventListener('click',e=>{
@@ -792,26 +803,21 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&s.data&&!
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 setInterval(()=>{if(!document.hidden&&s.data&&!sheet.open&&!busy&&!$('#search:focus'))run(reload)},300000)
 if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>notify('App installation is unavailable here.'))
-const query=new URLSearchParams(location.search)
 if(query.size)history.replaceState(null,'','/')
 try{sessionStorage.removeItem('ww-next-session');localStorage.removeItem('ww-next-session')}catch{}
 try{
   await reload()
-  // Shortcuts may open an empty form only. Reading the clipboard needs a separate tap.
-  if(s.data&&!sheet.open){
-    switch(query.get('action')){
-      case 'sms':smsForm();break
-      case 'image':imageForm();break
-      case 'entry':entryForm();break
-      case 'assets':s.tab='assets';draw();break
-    }
-  }
+  // Consume the shortcut once after authenticated loading. If sign-in is
+  // required, the login link carries the allowlisted action through OAuth.
+  const action=pendingShortcut
+  pendingShortcut=''
+  if(s.data&&!sheet.open)openShortcut(action)
   if(query.has('gmail'))notify(query.get('gmail')==='connected'?(s.mail?.automaticScans?'Gmail connected. New bank emails will be checked automatically.':'Gmail connected. Use Scan now to import new bank emails.'):'Gmail was not connected. Check the selected Google account and try again.')
 }catch(e){
   signedOut(query.get('login')==='error'?'Sign-in failed. Select your verified Google account and try again.':e.status===401?'':e.message)
   if(query.get('login')==='error')sessionChannel?.postMessage({signedOut:true})
 }
-if(query.get('action')==='help'&&!sheet.open)await run(()=>click({dataset:{act:'help'}}))
+if(query.getAll('action').length===1&&query.get('action')==='help'&&!sheet.open)await run(()=>click({dataset:{act:'help'}}))
 
 
 function agreementDetails(a){

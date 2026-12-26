@@ -4,10 +4,10 @@ Self-registration WealthWise beta PWA with verified Google sign-in and separate 
 
 ## On your phone
 
-Open the site, choose Install app and sign in with your own verified Google account. On launchers that support shortcuts, press and hold the installed icon to open Paste SMS, Scan image, Add transaction or Assets while signed in.
+Open the site, choose Install app and sign in with your own verified Google account. Income & expenses opens by default, with Add expense and Add income quick-entry buttons. On Android launchers that support shortcuts, press and hold the installed WealthWise icon to open Add expense, Add income, Paste SMS or Scan image. Some launchers also allow pinning individual shortcuts to the Home screen. Shortcuts open blank forms only; nothing is saved without confirmation.
 
 - Use Paste SMS for one completed alert. Paste into the box or tap Paste from clipboard to go straight to review. No shortcut reads the clipboard by itself.
-- Use Scan image on Dashboard or Income & expenses for receipts and transaction screenshots. Scan asset in Assets updates balances without creating transactions.
+- Use Scan image on Income & expenses for receipts and transaction screenshots. Scan asset in Assets updates balances without creating transactions.
 - Choose + Add New Category in the Category list of a transaction to save your own income or expense category without leaving the form. Names are unique per type, ignoring case and extra spaces.
 - Open Gmail sync to choose sender addresses, confirm the last scan and set the saving mode. Auto-save records clear alerts. Review only queues every detected transaction. Check sync means a recent scan needs attention.
 

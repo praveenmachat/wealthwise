@@ -24,8 +24,8 @@ function setup(t) {
 }
 const request = value => new Request(base + '/api/workspace', { headers: { Cookie: value } })
 
-async function start() {
-  const response = await login(new Request(base + '/api/login'))
+async function start(query = '') {
+  const response = await login(new Request(base + '/api/login' + query))
   const auth = new URL(response.headers.get('Location'))
   assert.equal(auth.origin, 'https://accounts.google.com')
   const params = auth.searchParams
@@ -87,6 +87,43 @@ test('Owner sign-in requires verified email, PKCE and state, then returns only a
   const future = Date.now() + 31 * 86400000
   t.mock.method(Date, 'now', () => future)
   assert.throws(() => owner(request(cookie)), { status: 401 })
+})
+
+test('An authenticated shortcut returns only to the signed, allowlisted blank-form action', async t => {
+  setup(t)
+  const codes = provider(t, { email: ownerAddress, email_verified: true, sub: 'owner-sub' })
+  for (const action of ['income', 'expense', 'sms', 'image', 'entry', 'assets']) {
+    const pending = await start('?action=' + action)
+    assert.equal(pending.params.has('action'), false, 'Do not send the shortcut to the provider')
+    const callback = new Request(pending.callback.url + '&action=expense', { headers: { Cookie: pending.cookie } })
+    const done = await finishLogin(callback)
+    assert.equal(done.headers.get('Location'), base + '/?action=' + action)
+    assert.equal(codes.at(-1), pending.params.get('code_challenge'))
+    assert.ok(done.headers.getSetCookie().some(c => c.startsWith('__Host-ww5session=')))
+  }
+  for (const query of [
+    '', '?action=unknown', '?action=INCOME', '?action=income&action=expense',
+    '?action=income&action=income', '?action=https%3A%2F%2Fevil.example',
+    '?action=%2F%2Fevil.example', '?action=income%0D%0ALocation%3Aevil.example',
+    '?next=https%3A%2F%2Fevil.example'
+  ]) {
+    const pending = await start(query)
+    const done = await finishLogin(new Request(pending.callback.url + '&action=income', { headers: { Cookie: pending.cookie } }))
+    assert.equal(done.headers.get('Location'), base + '/')
+  }
+})
+
+test('Shortcut authentication fails closed for tampered and mismatched login cookies', async t => {
+  setup(t)
+  const codes = provider(t, { email: ownerAddress, email_verified: true, sub: 'owner-sub' })
+  const income = await start('?action=income')
+  const expense = await start('?action=expense')
+  for (const cookie of [income.cookie.replace('.income.', '.expense.'), expense.cookie]) {
+    const rejected = await finishLogin(new Request(income.callback.url, { headers: { Cookie: cookie } }))
+    assert.equal(rejected.headers.get('Location'), base + '/?login=error')
+    assert.doesNotMatch(rejected.headers.get('Set-Cookie'), /ww[345]session/)
+  }
+  assert.equal(codes.length, 0)
 })
 
 test('Unverified, invalid, or mismatched pinned Google owner identities cannot start sessions', async t => {

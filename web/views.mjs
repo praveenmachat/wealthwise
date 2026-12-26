@@ -1,6 +1,7 @@
 import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
+import {shortcutAction} from './launch.mjs'
 import {investmentTotals,masterName,installment,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -19,7 +20,9 @@ const brand=`<div class="brand"><img src="/mark.svg" alt="" width="39" height="3
 export const tool=(act,label,symbol=act)=>`<button type="button" data-act="${act}" class="tool" title="${label}" aria-label="${label}">${i(symbol)}</button>`
 export const addButton=(asset=false)=>`<button class="primary" data-act="${asset?'asset':'entry'}">${i('plus')}Add ${asset?'asset':'transaction'}</button>`
 const nav=[['home','Dashboard','Dashboard'],['assets','Asset management','Assets'],['flow','Income & expenses','Income & expenses']]
-export function login(reason=''){
+export function login(reason='',action=''){
+  const launch=shortcutAction(action)
+  const loginUrl='/api/login'+(launch?'?action='+encodeURIComponent(launch):'')
   return `<main class="login"><section class="poster">${brand}
     <div class="art"><svg class="terrain" viewBox="0 0 680 560" role="img" aria-label="Rising sun above layered green hills">
     <defs><linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffd598"/><stop offset="1" stop-color="#ff996e"/></linearGradient></defs>
@@ -34,7 +37,7 @@ export function login(reason=''){
     <section class="access"><div>${brand}<span class="loginIcon">${i('lock',29)}</span>
       <h1>Sign in to WealthWise</h1><p>Get started with your Google account. New users receive their own empty workspace for assets, investments, income and expenses.</p>
       ${reason?`<p class="warn" role="alert">${esc(reason)}</p>`:''}
-      <a class="primary signin" href="/api/login"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.58c2.1-1.93 3.26-4.77 3.26-8.1Z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.58-2.77c-1 .66-2.27 1.06-3.7 1.06-2.86 0-5.28-1.93-6.15-4.53H2.17v2.84A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.85 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.17a11 11 0 0 0 0 9.88Z"/><path fill="#EA4335" d="M12 5.37c1.62 0 3.06.56 4.2 1.64l3.15-3.15A10.55 10.55 0 0 0 12 1a11 11 0 0 0-9.83 6.06L5.85 9.9C6.72 7.3 9.14 5.37 12 5.37Z"/></svg>Continue with Google</a>
+      <a class="primary signin" href="${esc(loginUrl)}"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.58c2.1-1.93 3.26-4.77 3.26-8.1Z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.58-2.77c-1 .66-2.27 1.06-3.7 1.06-2.86 0-5.28-1.93-6.15-4.53H2.17v2.84A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.85 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.17a11 11 0 0 0 0 9.88Z"/><path fill="#EA4335" d="M12 5.37c1.62 0 3.06.56 4.2 1.64l3.15-3.15A10.55 10.55 0 0 0 12 1a11 11 0 0 0-9.83 6.06L5.85 9.9C6.72 7.3 9.14 5.37 12 5.37Z"/></svg>Continue with Google</a>
       <small>Gmail scanning is optional and requires separate consent after signing in. During beta, start with sample data and never enter passwords or full card numbers.</small>
       <button data-act="help" class="textbtn">Help &amp; user guide</button> <button data-act="install" class="textbtn install">${i('install',17)}Install on mobile</button>
     </div></section></main>`
@@ -281,6 +284,12 @@ function principalMovements(s,t,fmt){
     <small>These amounts affect Remaining, not income or expenses. Only loan interest counts as income or expense.</small>
   </section>`
 }
+function quickEntry(){
+  return `<div class="quickEntry" role="group" aria-label="Quick transaction entry">
+    <button type="button" class="secondary" data-act="expense"><span class="symbol peach">${i('up',18)}</span>Add expense</button>
+    <button type="button" class="secondary" data-act="income"><span class="symbol mint">${i('down',18)}</span>Add income</button>
+  </div>`
+}
 function imports(s){
   const mail=s.mail
   const problem=mail?.unavailable||mail?.lastError
@@ -322,7 +331,8 @@ export function screen(s){
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div>
     <div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
-    `${imports(s)}
+    `${quickEntry()}
+    ${imports(s)}
     ${monthlyTotals(s,t,fmt)}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="flowColumns">${upcomingPanel(s,fmt)}

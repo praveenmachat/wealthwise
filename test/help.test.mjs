@@ -17,3 +17,11 @@ test('Plain language, abbreviated, misspelled and grouped searches',()=>{
   assert.equal(searchGuide('').length,articles.length)
   assert.ok(searchGuide('cash','Transactions').every(a=>a.group==='Transactions'))
 })
+
+test('mobile quick-entry guide describes shortcuts and confirmation',()=>{
+  const article=searchGuide('android home screen shortcut')[0]
+  assert.equal(article.title,'Install WealthWise on your phone')
+  assert.match(article.steps.join(' '),/Income & expenses opens by default/)
+  assert.match(article.steps.join(' '),/press and hold the WealthWise icon to choose Add expense or Add income/)
+  assert.match(article.note,/only opens a form; enter the details and choose Save transaction/)
+})
