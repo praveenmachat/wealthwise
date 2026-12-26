@@ -287,6 +287,8 @@ test('monthly principal movement cards reconcile lending, recovery, borrowing an
     const remaining='15,920.99'
     assert.deepEqual(contents(doc,'.monthlyTotals strong'),tab==='home'?totals:[...totals,'AED '+remaining])
     assert.deepEqual(contents(doc,'.principalMovements .dashLine b'),['−8,000.00','+8,000.00','+150.00','−20.00'])
+    assert.ok(doc.querySelector('main > .principalMovements + footer'), 'Principal movements must be the last content section on both pages')
+    assert.ok(doc.querySelector(tab==='home'?'.overview + .principalMovements':'#finance + .principalMovements'))
     assert.deepEqual(Array.from(doc.querySelectorAll('.principalMovements button'),b=>b.dataset.filter),['lend','collect','borrow','repay'])
     assert.ok(Array.from(doc.querySelectorAll('.principalMovements button')).every(b=>b.dataset.tab==='flow'&&b.dataset.target==='entries'))
     if(tab==='home'){

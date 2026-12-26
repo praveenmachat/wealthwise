@@ -213,7 +213,6 @@ function overview(s,t,assets,fmt){
     ${tile('Remaining',remaining(t),'flow',month,'entries')}
     </div>
     ${monthlyTotals(s,t,fmt)}
-    ${principalMovements(s,t,fmt)}
     ${upcomingPanel(s,fmt,true)}
     <div class="grid lower overview"><div class="dashStack">
       ${trend(s,fmt)}${investingPanel(s,t,fmt)}
@@ -325,12 +324,12 @@ export function screen(s){
     <div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `${imports(s)}
     ${monthlyTotals(s,t,fmt)}
-    ${principalMovements(s,t,fmt)}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="flowColumns">${upcomingPanel(s,fmt)}
     <section class="card entries"><div class="line"><h2>Transactions</h2><div class="line"><button class="textbtn" data-act="sipReview" aria-label="Review SIP expenses · All months"><span class="wide">Review SIP expenses · All months</span><span class="mobile">Review SIPs</span></button>${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div></div><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search entries" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
       <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Money lent'],['borrow','Money borrowed'],['collect','Principal received'],['repay','Principal paid']],s.filter)}</select></div>
       ${s.category?`<button class="textbtn" data-act="clearCategory">Clear category · ${esc(s.category)} ×</button>`:''}<div id="results">${rows(s,filtered(s))}</div></section></div>${financePanel(s,assets,fmt)}`}
+    ${!asset?principalMovements(s,t,fmt):''}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
 }
 
