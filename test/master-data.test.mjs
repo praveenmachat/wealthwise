@@ -47,7 +47,7 @@ test('Transfers conserve total and avoid income or expense',()=>{
  const move={op:'transfer',id:id(),other:id(),date:'2025-02-02',amount:50,from:bank.id,to:other.id}
  d=apply(d,move)
  assert.equal(balance(d,d.assets.find(a=>a.id===bank.id)),50)
- assert.deepEqual(totals(d,'AED','2025-02'),{net:200,assets:200,liabilities:0,income:0,expense:0})
+ assert.deepEqual(totals(d,'AED','2025-02'),{net:200,assets:200,liabilities:0,income:0,expense:0, lend: 0, collect: 0, borrow: 0, repay: 0})
  assert.throws(()=>apply(d,{op:'removeTransaction',id:move.id}))
  assert.throws(()=>apply(d,{...move,to:bank.id}))
 })

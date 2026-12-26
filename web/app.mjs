@@ -837,7 +837,7 @@ function financeForm(mode,a,code=s.currency,edit){
     ${start?input('name','Person or company',a?.name,'required maxlength="80" list="contacts"')+'<datalist id="contacts">'+options(catalog(s.data,'people').filter(p=>!p.inactive).map(p=>p.name))+'</datalist>'
       :'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>'}
     ${openingOnly?'<small>This opening balance has no bank transaction. Editing it only updates the agreement.</small>'
-      :loss?'<small>Reduces the amount owed without recording another expense.</small>'
+      :loss?'<small>Reduces the amount owed without changing cash or monthly expenses.</small>'
       :select('account','Account · currency',[['','Choose account'],...accounts],edit?.assetId||'')}
     ${input('principal',amountLabel+(a?' ('+a.currency+')':''),principal,amount+(allowInterest?' min="0"':' min="0.01"'))}
     ${start?'<div class="pair agreementDates">'+dateField+input('due','Expected repayment',g?.due,'type="date" required')+'</div>'
@@ -847,7 +847,7 @@ function financeForm(mode,a,code=s.currency,edit){
       ${edit?.file?'<small>Attached · '+esc(edit.file.name)+' (kept unless replaced)</small>':''}
       <label>${edit?.file?'Replace attachment':'Attachment'} · PDF, PNG or JPEG up to 20 KB<input type="file" name="proof" accept="application/pdf,image/png,image/jpeg"></label>`}
     ${editing?(openingOnly?'':'<small>Changes apply to this entry only. Other payments stay in your history.</small>'):
-      mode==='lend'?'<small>Included in expenses. Use Receive repayment when the money comes back.</small>':mode==='collect'?'<small>The amount received counts as income. Only the principal reduces the outstanding loan.</small>':''}
+      mode==='lend'?'<small>Principal is a cash outflow, not an expense. Use Receive repayment when the money comes back.</small>':mode==='collect'?'<small>Principal recovered reduces the outstanding loan. Only interest counts as income.</small>':mode==='borrow'?'<small>Borrowed principal is a cash inflow, not income.</small>':mode==='repay'?'<small>Principal repaid is a cash outflow, not an expense. Only interest counts as an expense.</small>':''}
     ${editing?'':'<small>Record only new activity. Avoid duplicating existing balances or imported transactions. Rates are for reference.</small>'}
     ${btn(editing?'Save changes':title)}
     ${editing?`<button type="button" class="textbtn" data-act="agreement" data-id="${esc(a.id)}">Back to agreement</button>`:''}
@@ -863,7 +863,7 @@ function financeForm(mode,a,code=s.currency,edit){
           reader.readAsDataURL(f.proof)
         })}
       }
-      if(loss&&!confirm(editing?'Update this write-off and the outstanding principal?':'Write off this outstanding principal? No additional expense will be posted.'))return
+      if(loss&&!confirm(editing?'Update this write-off and the outstanding principal?':'Write off this outstanding principal? No cash movement will be recorded.'))return
       const details={mode,id:a?.id||id(),account:f.account,date:f.date,note:f.note,file,principal:Number(f.principal),
         ...(start?{due:f.due,name:f.name,rate:f.rate?Number(f.rate):null}:{})}
       if(editing)return save({op:'editFinance',...details,event:edit?.id??null})

@@ -246,23 +246,69 @@ test('Gmail import mode and failures are visible on mobile and desktop', () => {
   }
 })
 
-test('month totals match expense and income filters for loans and partial repayments across months',()=>{
+test('principal movements are separate from income and expense filters while remaining reconciles across months',()=>{
   const s=state({tab:'flow'})
   const entry=(type,amount,category,date)=>({...s.data.transactions[0],id:randomUUID(),type,amount,category,title:category,date})
   s.data.transactions.push(entry('lend',800,'Money lent','2027-01-04'),
     entry('collect',175,'Principal received','2027-02-05'),entry('income',5,'Interest','2027-02-05'))
   const before=structuredClone(s.data)
   const amounts=()=>contents(dom(screen(s)),'.monthlyTotals strong')
-  assert.deepEqual(amounts(),['AED 2,000.00','AED 888.15','AED 1,111.85'])
-  assert.deepEqual(filtered({...s,filter:'expense'}).map(t=>t.type),['expense','lend'])
+  assert.deepEqual(amounts(),['AED 2,000.00','AED 88.15','AED 1,111.85'])
+  assert.deepEqual(filtered({...s,filter:'expense'}).map(t=>t.type),['expense'])
   assert.deepEqual(filtered({...s,filter:'lend'}).map(t=>t.amount),[800])
   const home=dom(screen({...s,tab:'home'}))
   assert.deepEqual(contents(home,'.monthlyTotals strong'),amounts().slice(0,2))
-  assert.deepEqual(contents(home,'[data-category="Money lent"] b'),['800.00'])
+  assert.deepEqual(contents(home,'.dashTile:last-child strong'),['1,111.85'])
+  assert.deepEqual(contents(home,'[data-category="Money lent"] b'),[])
+  assert.deepEqual(contents(home,'.principalMovements [data-filter="lend"] b'),['−800.00'])
+  assert.deepEqual(contents(dom(screen(s)),'.principalMovements [data-filter="lend"] b'),['−800.00'])
   s.month='2027-02'
-  assert.deepEqual(amounts(),['AED 180.00','AED 0.00','AED 180.00'])
-  assert.deepEqual(filtered({...s,filter:'income'}).map(t=>t.type),['collect','income'])
+  assert.deepEqual(amounts(),['AED 5.00','AED 0.00','AED 180.00'])
+  assert.deepEqual(filtered({...s,filter:'income'}).map(t=>t.type),['income'])
+  assert.deepEqual(filtered({...s,filter:'collect'}).map(t=>t.amount),[175])
+  assert.deepEqual(contents(dom(screen(s)),'.principalMovements [data-filter="collect"] b'),['+175.00'])
   assert.deepEqual(s.data,before)
+})
+
+test('monthly principal movement cards reconcile lending, recovery, borrowing and repayment on both screens',()=>{
+  const s=state()
+  const {data}=s
+  data.transactions=[
+    {...data.transactions[1],amount:18000},
+    {...data.transactions[0],amount:2209.01},
+    ...[['lend',8000],['collect',8000],['borrow',150],['repay',20]].map(([type,amount])=>({
+      ...data.transactions[0],id:randomUUID(),type,amount,title:type,category:type
+    }))
+  ]
+  const before=structuredClone(data)
+  for(const tab of ['home','flow']){
+    const doc=dom(screen({...s,tab}))
+    const totals=['AED 18,000.00','AED 2,209.01']
+    const remaining='15,920.99'
+    assert.deepEqual(contents(doc,'.monthlyTotals strong'),tab==='home'?totals:[...totals,'AED '+remaining])
+    assert.deepEqual(contents(doc,'.principalMovements .dashLine b'),['−8,000.00','+8,000.00','+150.00','−20.00'])
+    assert.deepEqual(Array.from(doc.querySelectorAll('.principalMovements button'),b=>b.dataset.filter),['lend','collect','borrow','repay'])
+    assert.ok(Array.from(doc.querySelectorAll('.principalMovements button')).every(b=>b.dataset.tab==='flow'&&b.dataset.target==='entries'))
+    if(tab==='home'){
+      assert.deepEqual(contents(doc,'.dashTile:last-child strong'),[remaining])
+      assert.deepEqual(contents(doc,'.investmentSummary .dashLine[data-filter=""] b'),[remaining])
+    }
+    const masked=dom(screen({...s,tab,mask:true}))
+    assert.doesNotMatch(masked.querySelector('.principalMovements').innerHTML,/8,000\.00|150\.00|20\.00/)
+  }
+  assert.deepEqual(s.data,before)
+})
+
+test('principal movements use selected currency and FX conversion in both remaining and movement cards',()=>{
+  const s=state({tab:'flow'})
+  const entry=(type,amount,currency)=>({...s.data.transactions[0],id:randomUUID(),type,amount,currency,title:type,category:type})
+  s.data.transactions.push(entry('lend',800,'AED'),entry('collect',1000,'INR'),entry('lend',250,'INR'))
+  let doc=dom(screen(s))
+  assert.deepEqual(contents(doc,'.principalMovements .dashLine b'),['−800.00'])
+  assert.deepEqual(contents(doc,'.monthlyTotals strong'),['AED 2,000.00','AED 88.15','AED 1,111.85'])
+  doc=dom(screen({...s,fx:{rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9},date:'2027-01-10'}}))
+  assert.deepEqual(contents(doc,'.principalMovements .dashLine b'),['−810.00','+40.00'])
+  assert.deepEqual(contents(doc,'.monthlyTotals strong'),['AED 2,000.00','AED 92.15','AED 1,137.85'])
 })
 
 test('scheduled payments follow Dubai today, independent of saved salary dates and the month selector',()=>{

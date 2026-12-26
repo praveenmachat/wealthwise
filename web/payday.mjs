@@ -1,4 +1,4 @@
-import {balance,monthlyDate} from './ledger.mjs'
+import {balance,monthlyDate,cashFlowType} from './ledger.mjs'
 
 export function nextSip(p,date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())){
   if(p.status!=='Active')return null
@@ -156,7 +156,7 @@ export function projectPayday(data,code,today,fx=null){
   }
   scheduledPayments(data,today,through,reserve,notes)
   for(const t of posted.transactions){
-    if(t.date!==today||t.type!=='expense'||t.agreementId)continue
+    if(t.date!==today||cashFlowType(t)!=='expense')continue
     if(!t.assetId)notes.add('Some expenses today have no account link. They do not reduce this budget.')
     if(included.has(t.assetId))spent+=convert(cents(t.amount),t.currency)??0
   }

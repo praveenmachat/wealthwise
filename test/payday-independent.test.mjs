@@ -192,3 +192,23 @@ test('missing rates, unset and elapsed dates suppress the allowance, and spendin
     assert.equal(plan().through,'2026-12-31')
   }
 })
+
+test('Payday includes principal in current liquid funds but excludes it and write-offs from spending',()=>{
+ const bank=asset('Bank',1000)
+ const agreementId=uid()
+ const d=workspace('2027-01-04',[bank],[],[
+   {...tx(bank,'lend',200),agreementId},
+   {...tx(bank,'collect',100),agreementId},
+   {...tx(bank,'borrow',300),agreementId},
+   {...tx(bank,'repay',150),agreementId},
+   {...tx(bank,'expense',10),agreementId,category:'Interest'},
+   {...tx(bank,'income',5),agreementId,category:'Interest'},
+   {...tx(bank,'expense',50),agreementId,assetId:null,category:'Bad debt'}
+ ])
+ const b=projectPayday(d,'AED','2026-12-25')
+ assert.equal(b.liquid,1045)
+ assert.equal(b.reserved,0)
+ assert.equal(b.remaining,1045)
+ assert.equal(b.spent,10)
+ assert.equal(b.daily,104.5)
+})

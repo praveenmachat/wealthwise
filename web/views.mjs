@@ -1,7 +1,7 @@
 import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
-import {investmentTotals,masterName,installment,currencies,cashFlowType,financeMode,totals,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {investmentTotals,masterName,installment,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -45,7 +45,7 @@ function convert(s,value,from){
 }
 function summary(s,month){
   if(!s.fx)return totals(s.data,s.currency,month)
-  const result={assets:0,liabilities:0,income:0,expense:0}
+  const result={assets:0,liabilities:0,income:0,expense:0,lend:0,collect:0,borrow:0,repay:0}
   for(const code of currencies){
     const part=totals(s.data,code,month)
     for(const key in result)result[key]+=convert(s,part[key],code)
@@ -173,7 +173,7 @@ function investingPanel(s,t,fmt){
     for(const k in values)values[k]+=convert(s,part[k],code)
     unknown+=part.unknown
   }
-  const surplus=t.income-t.expense-values.paid+values.redeemed
+  const surplus=remaining(t)-values.paid+values.redeemed
   const rate=n=>s.mask?'••':t.income>0?(100*n/t.income).toFixed(1)+'%':'—'
   const link=(type,label,v)=>`<button data-tab="flow" data-target="entries" data-filter="${type}" class="dashLine"><span>${label}</span><b>${fmt(v)}</b>${i('right',16)}</button>`
   return `<section class="card investmentSummary"><div class="line"><h2>Investments</h2><small>${monthName(s.month)} · ${s.currency}</small></div>
@@ -183,7 +183,7 @@ function investingPanel(s,t,fmt){
     ${unknown?'<small>Excludes sales with unknown cost.</small>':''}
     ${link('','Monthly surplus',surplus)}
     <div class="line"><small>Savings rate · ${rate(t.income-t.expense)}</small><small>Investment rate · ${rate(values.paid)}</small></div>
-    <small>Surplus = income − expenses − contributions + redemptions.</small></section>`
+    <small>Surplus = Remaining − contributions + redemptions.</small></section>`
 }
 function overview(s,t,assets,fmt){
   const month=monthName(s.month)
@@ -213,6 +213,7 @@ function overview(s,t,assets,fmt){
     ${tile('Remaining',remaining(t),'flow',month,'entries')}
     </div>
     ${monthlyTotals(s,t,fmt)}
+    ${principalMovements(s,t,fmt)}
     ${upcomingPanel(s,fmt,true)}
     <div class="grid lower overview"><div class="dashStack">
       ${trend(s,fmt)}${investingPanel(s,t,fmt)}
@@ -233,7 +234,7 @@ function trend(s,fmt){
   const periods=Array.from({length:6},(_,j)=>shift(s.month,j-5))
   const stats=periods.map(m=>summary(s,m))
   const max=Math.max(...stats.flatMap(t=>[t.income,t.expense]))
-  return `<section class="card cash"><div class="line"><h2>Cash flow</h2><div class="line"><small>6 months · ${s.currency}</small>${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}</div></div>
+  return `<section class="card cash"><div class="line"><h2>Income &amp; expense trend</h2><div class="line"><small>6 months · ${s.currency}</small>${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}</div></div>
     <div class="metrics"><button data-tab="flow" data-target="entries" data-filter="income"><small><span class="dot"></span>Income</small></button>
     <button data-tab="flow" data-target="entries" data-filter="expense"><small><span class="dot orange"></span>Expenses</small></button></div>
     <div class="graph">${periods.map((m,j)=>`<button data-tab="flow" data-target="entries" data-act="period" data-month="${m}" aria-label="${monthName(m)}, income ${fmt(stats[j].income)}, expenses ${fmt(stats[j].expense)}" title="${monthName(m)} · +${fmt(stats[j].income)} / −${fmt(stats[j].expense)}">
@@ -257,8 +258,6 @@ function allocation(s,assets,fmt){
     <div class="legend">${list.length?list.map(([name,v],j)=>`<button data-tab="assets" data-target="group" data-group="${esc(name)}" title="${fmt(v)}"><span class="dot" style="background:${colors[j%colors.length]}"></span>${esc(name)}<b>${s.mask?'••':(v/total*100).toFixed(1)+'%'}</b></button>`).join(''):`<p>Add a bank account, deposit or investment to see your mix.</p><button class="textbtn" data-tab="assets">View assets ${i('right',16)}</button>`}</div>
     </div></section>`
 }
-// Subtract the two displayed figures so converted amounts reconcile to the cent.
-const remaining=t=>(Math.round(t.income*100)-Math.round(t.expense*100))/100
 function monthlyTotals(s,t,fmt){
   const total=(type,label,color,icon,value)=>`<button data-tab="flow" data-target="entries" ${type?'data-filter="'+type+'"':'class="remaining'+(!s.mask&&value<0?' deficit':'')+'"'}>
     <span class="symbol ${color}">${i(icon,18)}</span><span>${label}</span>
@@ -267,6 +266,20 @@ function monthlyTotals(s,t,fmt){
     ${total('income','Total income','mint','down',t.income)}
     ${total('expense','Total expenses','peach','up',t.expense)}
     ${s.tab==='flow'?total('','Remaining','lilac','wallet',remaining(t)):''}
+  </section>`
+}
+function principalMovements(s,t,fmt){
+  const rows=[
+    ['lend','Money lent','−'],
+    ['collect','Principal recovered','+'],
+    ['borrow','Money borrowed','+'],
+    ['repay','Principal repaid','−']
+  ].filter(([key])=>t[key])
+  if(!rows.length)return ''
+  return `<section class="card principalMovements" style="margin-bottom:var(--gap)">
+    <div class="line" style="flex-wrap:wrap"><h2>Loan principal movements</h2><small>${monthName(s.month)} · ${s.currency}</small></div>
+    ${rows.map(([key,label,sign])=>`<button class="dashLine" data-tab="flow" data-target="entries" data-filter="${key}"><span>${label}</span><b>${sign}${fmt(t[key])}</b>${i('right',16)}</button>`).join('')}
+    <small>These amounts affect Remaining, not income or expenses. Only loan interest counts as income or expense.</small>
   </section>`
 }
 function imports(s){
@@ -312,6 +325,7 @@ export function screen(s){
     <div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
     `${imports(s)}
     ${monthlyTotals(s,t,fmt)}
+    ${principalMovements(s,t,fmt)}
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="flowColumns">${upcomingPanel(s,fmt)}
     <section class="card entries"><div class="line"><h2>Transactions</h2><div class="line"><button class="textbtn" data-act="sipReview" aria-label="Review SIP expenses · All months"><span class="wide">Review SIP expenses · All months</span><span class="mobile">Review SIPs</span></button>${tool('mask','Toggle amounts',s.mask?'hidden':'eye')}</div></div><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search entries" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
@@ -361,7 +375,7 @@ function financePanel(s,assets,fmt){
     return `<details class="assetGroup" data-side="${j}" data-kind="finance-${j}"><summary class="row"><span class="grow"><b>${j?'Money borrowed':'Money lent'} · ${s.currency}</b><small>Total ${sum(a=>a.agreement.original)} · ${j?'Repaid':'Received'} ${sum(a=>s.data.transactions.filter(t=>t.agreementId===a.id&&t.type===(j?'repay':'collect')).reduce((v,t)=>v+t.amount,0))} · Overdue ${sum(a=>overdue(a)?a.value:0)}</small></span><strong>${sum(a=>a.value)}</strong>${i('right',16)}</summary>${rows(s,items,true)}</details>`
   }).join('')
   return `<section class="card" id="finance" style="margin:16px 0"><div class="line" style="flex-wrap:wrap"><h2>Lending &amp; Borrowing</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" data-act="lend">${esc(masterName(s.data,'types','lend'))}</button><button class="secondary" data-act="borrow">${esc(masterName(s.data,'types','borrow'))}</button></div></div>
-  <small>${all.length?'Outstanding principal · Select a record to view history or record a repayment.':'Money lent counts as an expense. Repayments received count as income.'}</small>
+  <small>${all.length?'Outstanding principal · Select a record to view history or record a repayment.':'Loan principal is separate from income and expenses. Interest is included in income or expenses.'}</small>
   ${all.filter(a=>a.value&&a.agreement.due<=today()).map(a=>`<button class="callout" data-act="agreement" data-id="${a.id}">${esc(a.name)} · ${overdue(a)?'Overdue':'Due today'} · ${a.agreement.due} · ${a.kind==='Loan'?'Make':'Receive'} repayment</button>`).join('')}${groups}</section>`
 }
 

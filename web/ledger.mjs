@@ -77,11 +77,9 @@ export function balance(data, asset) {
   return (liabilities.includes(asset.kind) ? -value : value) / 100 || 0
 }
 
-// Classify cash flow without changing the agreement, the bank posting or its type.
+// Principal movements keep their own reporting types; only interest is income or expense.
 export function cashFlowType(tx) {
-  if(tx.type==='lend')return 'expense'
-  if(tx.type==='collect')return 'income'
-  // Writing off a loan does not spend the original principal again.
+  // Writing off a receivable has no current cash movement.
   if(tx.type==='expense'&&tx.agreementId&&!tx.assetId&&tx.category==='Bad debt')return 'writeOff'
   return tx.type
 }
@@ -90,7 +88,8 @@ export function totals(data, code, month) {
   currency(code)
   check(typeof month === 'string' && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(month), 'Select a valid month.')
   const positions = new Map()
-  let income = 0, expense = 0, assets = 0, debt = 0
+  let assets = 0, debt = 0
+  const flow = { income: 0, expense: 0, lend: 0, collect: 0, borrow: 0, repay: 0 }
   for (const asset of data.assets) {
     if (asset.currency === code) positions.set(asset.id, { value: opening(asset), linked: accounts.includes(asset.kind) })
   }
@@ -100,15 +99,22 @@ export function totals(data, code, month) {
     if (position?.linked) position.value = add(position.value, delta(tx))
     if (tx.date.slice(0, 7) !== month) continue
     const type = cashFlowType(tx)
-    if (type === 'income') income = add(income, cents(tx.amount))
-    else if (type === 'expense') expense = add(expense, cents(tx.amount))
+    if (Object.hasOwn(flow, type)) flow[type] = add(flow[type], cents(tx.amount))
   }
   // An overdrawn bank account is debt. A card credit is an asset.
   for (const { value } of positions.values()) {
     if (value < 0) debt = add(debt, -value)
     else assets = add(assets, value)
   }
-  return { assets: assets / 100, liabilities: debt / 100, net: add(assets, -debt) / 100, income: income / 100, expense: expense / 100 }
+  return { assets: assets / 100, liabilities: debt / 100, net: add(assets, -debt) / 100,
+    ...Object.fromEntries(Object.entries(flow).map(([type, amount]) => [type, amount / 100])) }
+}
+
+// Remaining reconciles to the rounded figures shown in the selected currency.
+// Investments, transfers, non-cash write-offs and opening balances remain separate.
+export function remaining(t) {
+  const minor = k => Math.round((t[k] ?? 0) * 100)
+  return (minor('income') - minor('expense') - minor('lend') + minor('collect') + minor('borrow') - minor('repay')) / 100
 }
 
 export function matchAsset(data, alert) {

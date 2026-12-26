@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {apply, balance, emptyState, totals} from '../web/ledger.mjs'
+import {apply, balance, emptyState, totals, remaining} from '../web/ledger.mjs'
 import {agreementBody,rows} from '../web/views.mjs'
 import {parseHTML} from 'linkedom'
 
@@ -50,7 +50,9 @@ for(const mode of ['lend','borrow']){
     assert.equal(next.assets.length,3)
     assert.equal(balance(next,bank),5000+direction*410)
     assert.equal(balance(next,cash),2000-direction*900.25)
-    assert.equal(totals(next,'AED','2024-01').expense,lending?900.25:0)
+    assert.equal(totals(next,'AED','2024-01').expense,0)
+    assert.equal(totals(next,'AED','2024-01')[mode],900.25)
+    assert.equal(remaining(totals(next,'AED','2024-01')),lending?-900.25:900.25)
     assert.equal(totals(next,'AED','2024-02').expense,lending?0:10)
     assert.equal(agreement(paid).value,600)
     assert.equal(row(paid,start.event).amount,1000)
@@ -92,7 +94,7 @@ test('Correct interest-only payments without reducing the outstanding amount',()
   assert.equal(totals(next,'AED','2024-02').expense,12.45)
 })
 
-test('Edit a write-off without a second expense or a bank posting',()=>{
+test('Edit a noncash write-off without an expense or bank posting',()=>{
   const {bank,data,payment,agreement}=fixture()
   const loss={...payment,mode:'loss',account:null,event:uid(),principal:600}
   const closed=post(post(data,payment),loss)
@@ -101,7 +103,8 @@ test('Edit a write-off without a second expense or a bank posting',()=>{
   assert.equal(next.transactions.length,3)
   assert.equal(row(next,loss.event).assetId,null)
   assert.equal(balance(next,bank),4400)
-  assert.equal(totals(next,'AED','2024-02').expense,1000)
+  assert.equal(totals(next,'AED','2024-02').expense,0)
+  assert.equal(remaining(totals(next,'AED','2024-02')),-600)
   assert.throws(()=>edit(next,loss,{principal:600.01}),{status:400})
   assert.throws(()=>edit(next,payment,{principal:550}),{status:400})
 })
