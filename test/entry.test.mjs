@@ -61,7 +61,7 @@ test('entry form updates description and currency without overwriting typed or i
   const {document,Event}=parseHTML(`<form>
     <input name="title"><input name="category" value="Groceries">
     <input name="assetId" value="card"><select name="currency"><option value="INR" selected>INR</option></select>
-    <select name="methodId"></select><span class="methodValue"></span><span class="methodAction"></span><small class="currencyNote"></small>
+    <select name="methodId"></select><span class="methodValue"></span><span class="methodAction"></span><small class="currencyNote"></small><small class="accountNote" hidden></small>
   </form>`)
   const form=document.querySelector('form')
   // Linkedom does not supply these two browser form collections.
@@ -73,6 +73,7 @@ test('entry form updates description and currency without overwriting typed or i
   assert.equal(fields.currency.value,'AED')
   assert.equal(fields.methodId.value,'Credit card')
   assert.equal(form.querySelector('.methodValue').textContent,'Credit card')
+  assert.equal(form.querySelector('.accountNote').hidden,true)
   fields.assetId.value=bank.id
   fields.assetId.dispatchEvent(new Event('change'))
   assert.equal(fields.currency.value,'INR')
@@ -86,7 +87,35 @@ test('entry form updates description and currency without overwriting typed or i
   fields.category.value='Fuel'
   syncEntryTitle(form)
   assert.equal(fields.title.value,'My own description')
+  fields.assetId.value=''
+  fields.assetId.dispatchEvent(new Event('change'))
+  assert.equal(form.querySelector('.accountNote').hidden,false)
   const merchant={value:'Existing merchant',dataset:{}}
   syncEntryTitle({elements:{title:merchant,category:fields.category}})
   assert.equal(merchant.value,'Existing merchant')
+})
+
+test('a changed account currency warns about amounts already typed in a manual entry',()=>{
+  const {document,Event}=parseHTML(`<form>
+    <input name="title"><input name="category" value="Groceries">
+    <input name="amount"><input name="assetId" value="card">
+    <select name="currency"><option value="AED" selected>AED</option></select>
+    <select name="methodId"></select><span class="methodValue"></span><span class="methodAction"></span><small class="currencyNote"></small>
+  </form>`)
+  const form=document.querySelector('form'),fields=Object.fromEntries([...form.querySelectorAll('[name]')].map(el=>[el.name,el]))
+  Object.defineProperty(form,'elements',{value:fields})
+  Object.defineProperty(fields.methodId,'selectedOptions',{get(){return this.querySelectorAll('[selected]')}})
+  bindEntry(form,data,{},false,card.id)
+  fields.amount.value='100'
+  fields.amount.dispatchEvent(new Event('input'))
+  fields.assetId.value=bank.id
+  fields.assetId.dispatchEvent(new Event('change'))
+  const note=form.querySelector('.currencyNote')
+  assert.equal(fields.currency.value,'INR')
+  assert.equal(fields.amount.value,'100')
+  assert.equal(note.hidden,false)
+  assert.match(note.textContent,/Amount entered in AED.*INR.*No conversion/)
+  fields.amount.value='2500'
+  fields.amount.dispatchEvent(new Event('input'))
+  assert.equal(note.hidden,true)
 })

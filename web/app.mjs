@@ -12,16 +12,19 @@ const root=$('#root'),sheet=$('#sheet'),inside=$('#inside'),toast=$('#toast')
 const query=new URLSearchParams(location.search)
 let pendingShortcut=query.has('login')?'':shortcutFromQuery(query)
 const s={tab:DEFAULT_TAB,month:today().slice(0,7),currency:'AED',q:'',filter:'',data:null,mail:null,mask:false}
-let busy=false,installEvent,noticeTimer,formSubmit,modalSerial=0,sessionEpoch=0
+let busy=false,installEvent,noticeTimer,formSubmit,modalSerial=0,sessionEpoch=0,modalReturnFocus=null
 const sessionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('wealthwise-session-v2'):null
 const id=()=>crypto.randomUUID()
 function notify(message){
   clearTimeout(noticeTimer)
-  toast.textContent=message;toast.hidden=false
-  noticeTimer=setTimeout(()=>toast.hidden=true,5200)
+  toast.hidden=true
+  const notice=sheet.open?$('#dialogNotice')||toast:toast
+  notice.textContent=message;notice.hidden=false
+  noticeTimer=setTimeout(()=>notice.hidden=true,5200)
 }
 function signedOut(reason=''){
   sessionEpoch++;modalSerial++;formSubmit=null
+  modalReturnFocus=null
   s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab=DEFAULT_TAB;s.mask=false
   clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
@@ -59,33 +62,86 @@ async function api(name,payload){
   if(!response.ok||!result)throw Object.assign(new Error(result?.error || 'Could not reach WealthWise. Try again.'),{status:response.status})
   return result
 }
+// Replacing a rendered view must not lose the user's keyboard focus, including
+// on background FX or Gmail status refreshes. Match controls by their action,
+// not by translated labels, whose amount/status text can change on refresh.
+function rootFocus(){
+  const el=document.activeElement
+  if(!el||!root.contains(el))return null
+  const key=el.id?{id:el.id}:Object.fromEntries(Object.entries(el.dataset||{}))
+  const range=typeof el.selectionStart==='number'?[el.selectionStart,el.selectionEnd,el.selectionDirection]:null
+  return {el,key,tag:el.tagName,range}
+}
+function restoreRootFocus(ref,fallback=false){
+  if(sheet.open||!s.data)return
+  let el=ref?.el
+  if(!el?.isConnected){
+    el=ref&&Object.keys(ref.key).length?Array.from(root.querySelectorAll(ref.tag.toLowerCase())).find(candidate=>
+      candidate.getClientRects().length&&Object.entries(ref.key).every(([key,value])=>key==='id'&&ref.el.id?candidate.id===value:candidate.dataset[key]===value)):null
+  }
+  if(!el&&fallback){
+    el=root.querySelector('main h1')
+    el?.setAttribute('tabindex','-1')
+  }
+  if(el?.getClientRects().length){
+    el.focus({preventScroll:true})
+    if(ref?.range&&typeof el.setSelectionRange==='function')el.setSelectionRange(...ref.range)
+  }
+}
 function draw(){
   if(!s.data)return
+  const focused=rootFocus()
   const expanded=new Set([...root.querySelectorAll('.assetGroup[open]')].map(el=>el.dataset.kind))
   root.innerHTML=screen(s)
   for(const el of root.querySelectorAll('.assetGroup'))el.open=expanded.has(el.dataset.kind)
+  restoreRootFocus(focused)
 }
 function modal(title,html,onSubmit){
+  if(!sheet.open)modalReturnFocus=rootFocus()
   modalSerial++;formSubmit=onSubmit
-  inside.innerHTML=`<div class="line dialogtitle"><h2 id="heading">${esc(title)}</h2>${tool('close','Close')}</div>
-    <div id="error" class="warn" hidden role="alert"></div>${html}`
+  inside.innerHTML=`<div class="line dialogtitle"><h2 id="heading" tabindex="-1">${esc(title)}</h2>${tool('close','Close')}</div>
+    <div id="error" class="warn" hidden role="alert" tabindex="-1"></div><p id="dialogNotice" class="dialogNotice" hidden role="status" aria-live="polite"></p>${html}`
   if(!sheet.open)sheet.showModal()
   sheet.scrollTop=0
-  inside.querySelector('input:not([type=hidden]):not([type=file]),textarea')?.focus({preventScroll:true})
+  // Long forms start at their title instead of jumping down to an input and
+  // opening the phone keyboard before the user can read the instructions.
+  $('#heading')?.focus({preventScroll:true})
 }
-sheet.addEventListener('close',()=>{if(!sheet.open){inside.replaceChildren();formSubmit=null;modalSerial++}})
+sheet.addEventListener('close',()=>{if(!sheet.open){
+  const focused=modalReturnFocus;modalReturnFocus=null
+  inside.replaceChildren();formSubmit=null;modalSerial++
+  restoreRootFocus(focused,true)
+}})
 sheet.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
-async function run(fn){
+async function run(fn,submitter=null){
   if(busy)return
   busy=true;document.body.classList.add('busy')
+  const original=submitter?.textContent
+  const wasDisabled=submitter?.disabled
+  const wasOpen=sheet.open
+  if(wasOpen)sheet.setAttribute('aria-busy','true')
+  if(submitter){
+    submitter.disabled=true
+    submitter.textContent='Please wait…'
+  }
   if($('#error'))$('#error').hidden=true
   try{await fn()}catch(e){
     if(e.status===401)return
     if(sheet.open&&$('#error')){
       const box=$('#error');box.hidden=false;box.textContent=e.message;sheet.scrollTop=0
       if(e.status===409)box.insertAdjacentHTML('beforeend',' <button data-act="refresh" class="textbtn">Reload latest</button>')
+      box.focus({preventScroll:true})
     }else notify(e.message)
-  }finally{busy=false;document.body.classList.remove('busy')}
+  }finally{
+    busy=false;document.body.classList.remove('busy')
+    sheet.removeAttribute('aria-busy')
+    if(submitter?.isConnected){
+      submitter.disabled=wasDisabled
+      submitter.textContent=original
+      // A local validation step may focus a warning or a field instead.
+      if(document.activeElement===document.body&&sheet.open)submitter.focus({preventScroll:true})
+    }
+  }
 }
 function validFx(fx){
   return /^\d{4}-\d\d-\d\d$/.test(fx?.date)&&currencies.every(c=>Number.isFinite(fx.rates?.[c])&&fx.rates[c]>0)
@@ -144,8 +200,13 @@ async function save(action){
   }
   if(['emi','emiExpense'].includes(action.op)){
     s.tab='flow';s.month=action.payment.date.slice(0,7);s.filter='expense';s.q='';s.category=''
+    const loan=s.data.assets.find(a=>a.id===action.id)
+    if(!s.fx&&loan)s.currency=loan.currency
   }
-  sheet.close();draw()
+  // A reviewer can work through a queue without reopening it after every alert.
+  const reviewing=action.op==='dismiss'||action.op==='transaction'&&action.reviewId||action.op==='invest'&&action.review
+  if(reviewing){draw();reviewList()}
+  else{sheet.close();draw()}
   if(['emi','emiExpense'].includes(action.op)){
     const expense=action.payment.existing?'linked':'recorded'
     return notify(action.op==='emi'?'EMI confirmed · expense '+expense+' · loan updated.':'EMI expense '+expense+' · loan unchanged.')
@@ -172,10 +233,10 @@ function emiForm(a,historyDue){
     <b>${esc(a.name)} · Scheduled ${esc(due)}</b>
     <small>${history?'This instalment is already confirmed. Only its expense will be linked or recorded; your loan balance and schedule will not change.':'Outstanding '+a.currency+' '+money(a.value,a.currency)+' · Suggested payment '+a.currency+' '+money(payment,a.currency)}</small>
     <div class="pair">${input('amount','Amount paid ('+a.currency+')',Number(payment.toFixed(2)),amount+' min="0.01"')}${input('date','Actual payment date',due,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
-    ${select('booking','Bank entry',[['','Choose how to record the debit'],['new','Record a new debit']],'')}
-    <small id="emiMatches"></small>
+    ${select('booking','Bank transaction',[['','Choose how to record the debit'],['new','Record a new debit']],'')}
+    <small id="emiMatches" role="status"></small>
     ${select('account','Paying account',[['','Choose bank or cash account'],...accounts.map(b=>[b.id,b.name+' · '+a.currency])],accounts.length===1?accounts[0].id:'')}
-    ${history?'':input('value','Balance after payment ('+a.currency+')',Number((a.value-payment).toFixed(2)),amount+' min="0"')+'<small>Verify the remaining principal on your statement. The loan reduction may be smaller than the amount paid because of interest.</small>'}
+    ${history?'':input('value','Outstanding principal after payment ('+a.currency+')','',amount+' min="0" max="'+Math.max(0,Number((a.value-.01).toFixed(2)))+'" aria-describedby="emiPrincipalHint"')+'<small>Enter the remaining principal from your bank statement, not the EMI amount. Interest and fees can make the principal reduction smaller than the payment.</small><small id="emiPrincipalHint" role="status"></small>'}
     <small id="emiPreview" role="status"></small>
     <label class="warn check" id="emiDistinct" hidden><input type="checkbox" name="distinct" disabled> I checked the matching entries. This is a separate payment, not a duplicate.</label>
     <small>The full bank EMI payment counts as a monthly expense. Link any already-imported payment instead of entering it twice.</small>
@@ -191,6 +252,7 @@ function emiForm(a,historyDue){
   })
   const form=$('#emiBooking'),el=form.elements
   el.booking.required=el.account.required=true
+  el.booking.setAttribute('aria-describedby','emiMatches emiPreview')
   function choice(key){
     if(key?.startsWith('tx:')){
       const item=s.data.transactions.find(t=>t.id===key.slice(3)&&emiEligible(t)&&compatible(t))
@@ -226,10 +288,21 @@ function emiForm(a,historyDue){
     el.distinct.disabled=!duplicate;el.distinct.required=!!duplicate;el.distinct.checked=false
     $('#emiPreview').textContent=selected?.existing?(selected.item.assetId?'Existing expense reused; no second debit.':'Existing expense linked to the selected account; its debit is applied once.'):
       selected?'Pending bank alert will become the linked EMI expense.':key==='new'?'New expense and bank/cash debit will be recorded.':'Choose an entry to continue.'
+    if(el.value){
+      const entered=el.value.value
+      const reduction=Math.round((a.value-Number(entered))*100)/100
+      // The amount debited and the principal reduction are distinct numbers.
+      // Never silently assume that all of the EMI repaid principal.
+      const valid=entered!==''&&Number.isFinite(reduction)&&reduction>0&&reduction<=Number(el.amount.value)
+      el.value.setCustomValidity(entered!==''&&!valid?'Enter a lower outstanding principal so that principal repaid does not exceed the amount paid.':'')
+      $('#emiPrincipalHint').textContent=entered===''?'Check your loan statement for this balance.':valid?
+        'Principal repaid: '+a.currency+' '+money(reduction,a.currency)+' · Other payment portion: '+a.currency+' '+money(Math.round((Number(el.amount.value)-reduction)*100)/100,a.currency):
+        'Check the outstanding balance: principal repaid cannot exceed the amount paid.'
+    }
   }
   el.booking.onchange=()=>refresh(true)
   el.date.onchange=el.amount.oninput=el.account.onchange=()=>refresh()
-  if(el.value)el.value.oninput=()=>{el.distinct.checked=false}
+  if(el.value)el.value.oninput=()=>refresh()
   refresh()
 }
 function sipForm(a,j){
@@ -482,6 +555,7 @@ function entryForm(t={},review=false){
           <span>Payment method</span><strong class="methodValue" aria-live="polite"></strong><span class="methodAction"></span>
           <select name="methodId" aria-label="Payment method"></select>
         </label>
+        <small class="accountNote" hidden>No account selected: this updates reports only, not bank, card or cash balances.</small>
         <small class="currencyNote" role="status" hidden></small>
       </div>
       <div class="pair"><label>Category<select name="category">${categoryOptions(kind,t.category)}</select></label>${input('date','Date',date,'type="date" required min="1900-01-01" max="9999-12-31"')}</div>
@@ -496,9 +570,9 @@ function entryForm(t={},review=false){
         <summary>More options</summary>
         ${select('typeId','Custom transaction type',[['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===kind&&(!m.inactive||m.id===t.typeId)).map(m=>[m.id,m.name])],t.typeId)}
       </details>
-      <div class="warn" id="confirm" hidden></div>
+      <div class="warn" id="confirm" role="alert" hidden></div>
       ${btn('Save transaction')}
-      ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):t.source?btn('Cancel','close','secondary'):''}
+      ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?btn('Back to alerts','reviews','secondary')+erase('dismiss',t.id,'Dismiss alert'):t.source?btn('Cancel','close','secondary'):''}
     </form>`,async f=>{
       if(addingCategory($('#entryForm')))return categoryError('Add this category or cancel before saving the transaction.')
       const item={id:key,title:f.title.trim()||f.category,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),methodId:f.methodId,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
@@ -510,7 +584,7 @@ function entryForm(t={},review=false){
         const el=$('#confirm')
         el.innerHTML=warnings.map(esc).join('<br>')+'<label class="check"><input type="checkbox" name="confirm" required> I checked the details. Save anyway.</label>'+
           (emiDuplicate?'<label class="check"><input type="checkbox" name="distinctEmi" required> This is a different payment from the confirmed EMI, not the same debit. '+(review?'Dismiss this alert instead if it duplicates the EMI.':'Cancel if this is the same EMI.')+'</label>':'')
-        el.hidden=false;el.scrollIntoView({block:'nearest'});return
+        el.hidden=false;el.scrollIntoView({block:'nearest'});el.querySelector('input')?.focus({preventScroll:true});return
       }
       await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance,...(f.distinctEmi?{distinctEmi:true}:{})})
     })
@@ -638,7 +712,8 @@ function gmailForm(){
   })
 }
 function reviewList(){
-  modal('Gmail alerts',s.data.reviews.map(r=>`<button data-act="review" data-id="${esc(r.id)}" class="row"><span class="grow"><b>${esc(r.title||'Bank alert')}</b><small>${esc(r.date||'Confirm date')}</small></span><strong>${r.amount&&!s.mask?esc(r.currency)+' '+money(r.amount,r.currency):'Review'}</strong>${icon('right')}</button>`).join(''))
+  const n=s.data.reviews.length
+  modal('Gmail alerts',n?`<div class="stack"><small>${n} pending ${n===1?'alert':'alerts'}. Review each payment before saving or dismissing it.</small>${s.data.reviews.map(r=>`<button data-act="review" data-id="${esc(r.id)}" class="row"><span class="grow"><b>${esc(r.title||'Bank alert')}</b><small>${esc(r.date||'Confirm date')}</small></span><strong>${r.amount&&!s.mask?esc(r.currency)+' '+money(r.amount,r.currency):'Review'}</strong>${icon('right')}</button>`).join('')}${btn('Done','close','secondary')}</div>`:'<p>You’re all caught up. There are no pending bank alerts.</p>'+btn('Done','close','primary'))
 }
 async function install(){
   if(installEvent){await installEvent.prompt();installEvent=null;return}
@@ -698,6 +773,11 @@ async function click(b){
       break
     }
     case 'clearCategory':s.category='';draw();root.querySelector('.filters')?.scrollIntoView({block:'start'});break
+    case 'clearFilters':{
+      s.q='';s.filter='';s.category='';draw()
+      root.querySelector('.filters')?.scrollIntoView({block:'start'})
+      root.querySelector('#filter')?.focus({preventScroll:true});break
+    }
     case 'agreement':agreementDetails(s.data.assets.find(a=>a.id===key));break
     case 'editAgreement':{
       const a=s.data.assets.find(a=>a.id===key&&a.agreement)
@@ -723,7 +803,11 @@ async function click(b){
       s.month=month||shift(s.month,act==='prev'?-1:1);draw();break
     case 'refresh':sheet.close();await reload();notify('Up to date.');break
     case 'income':case 'expense':openShortcut(act);break
-    case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
+    case 'entry':{
+      const t=s.data.transactions.find(t=>t.id===key)
+      if(key&&!t)throw Error('This entry is no longer available. Refresh to see the latest transactions.')
+      entryForm(t);break
+    }
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
     case 'emiExpense':emiForm(s.data.assets.find(a=>a.id===key),b.dataset.due);break
     case 'emiDetails':{
@@ -742,7 +826,11 @@ async function click(b){
     case 'categoryEdit':categoryForm(key);break
     case 'addCategory':await addCategory();break
     case 'cancelCategory':chooseCategory($('#entryForm'),$('#entryForm').dataset.category);break
-    case 'asset':{const a=s.data.assets.find(a=>a.id===key);if(a&&isAccount(a.kind))bankForm(a.kind,a);else assetForm(a);break}
+    case 'asset':{
+      const a=s.data.assets.find(a=>a.id===key)
+      if(key&&!a)throw Error('This asset is no longer available. Refresh to see the latest assets.')
+      if(a&&isAccount(a.kind))bankForm(a.kind,a);else assetForm(a);break
+    }
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
       if(confirm(act==='removeAsset'?'Delete this unused asset?':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
       break
@@ -750,14 +838,20 @@ async function click(b){
     case 'pasteSms':await pasteSms();break
     case 'image':imageForm();break
     case 'clipboard':{
-      for(const item of await navigator.clipboard.read()){
+      let items
+      try{items=await navigator.clipboard.read()}catch{throw Error('Clipboard access is unavailable. Choose an image file or paste a screenshot into this dialog.')}
+      for(const item of items){
         const mime=item.types.find(t=>t.startsWith('image/'))
         if(mime)return scan(await item.getType(mime))
       }
       throw new Error('Copy an image first or choose an image file.')
     }
     case 'reviews':reviewList();break
-    case 'review':entryForm(s.data.reviews.find(t=>t.id===key),true);break
+    case 'review':{
+      const t=s.data.reviews.find(t=>t.id===key)
+      if(!t){reviewList();notify('This alert has already been reviewed.');break}
+      entryForm(t,true);break
+    }
     case 'mail':s.mail=await api('gmail',{action:'status'});draw();gmailForm();break
     case 'sync':case 'disconnect':{
       if(act==='disconnect'&&!confirm('Disconnect Gmail and stop email imports? Saved entries will remain.'))return
@@ -801,8 +895,10 @@ document.addEventListener('click',e=>{
 })
 sheet.addEventListener('submit',e=>{
   e.preventDefault()
+  if(!formSubmit||busy)return
   const fields=Object.fromEntries(new FormData(e.target))
-  run(()=>formSubmit(fields))
+  const submit=formSubmit
+  run(()=>submit(fields),e.submitter)
 })
 // Enter in the new-category field adds the category, never the transaction.
 sheet.addEventListener('keydown',e=>{

@@ -408,3 +408,71 @@ test('scheduled payments follow Dubai today, independent of saved salary dates a
   }
   assert.deepEqual(s.data,before)
 })
+
+test('privacy toggle is visible in the app header on every page',()=>{
+  for(const tab of ['home','assets','flow']){
+    for(const mask of [true,false]){
+      const doc=render({tab,mask})
+      const toggle=doc.querySelector('header [data-act="mask"]')
+      assert.ok(toggle)
+      assert.equal(toggle.getAttribute('aria-label'),mask?'Show amounts':'Hide amounts')
+      assert.equal(doc.querySelectorAll('[data-act="mask"]').length,1)
+    }
+  }
+})
+
+test('empty transactions distinguish a filtered list from an empty month',()=>{
+  const doc=render({tab:'flow',q:'not found',filter:'expense'})
+  assert.equal(doc.querySelector('#results .empty strong').textContent,'No matching transactions')
+  assert.equal(doc.querySelector('#results [data-act="clearFilters"]').textContent.trim(),'Clear filters')
+  assert.equal(doc.querySelector('#results [data-act="entry"]'),null)
+  const empty=render({tab:'flow',month:'1999-01'})
+  assert.equal(empty.querySelector('#results .empty strong').textContent,'No transactions for January 1999')
+  assert.ok(empty.querySelector('#results [data-act="entry"]'))
+})
+
+test('asset mix count matches positive chart contributions, not all records',()=>{
+  for(const tab of ['home','assets']){
+    const doc=render({tab})
+    assert.equal(doc.querySelector('.ring b').textContent,'1')
+    assert.match(doc.querySelector('.ring').getAttribute('aria-label'),/1 positive balance/)
+    assert.equal(doc.querySelectorAll('.legend [data-group]').length,1)
+    assert.match(doc.querySelector('.legend [data-group]').getAttribute('aria-label'),/100\.0 percent/)
+    const masked=render({tab,mask:true})
+    assert.doesNotMatch(masked.querySelector('.legend').innerHTML,/100\.0|2,500\.00/)
+    assert.match(masked.querySelector('.legend [data-group]').getAttribute('aria-label'),/amount hidden/)
+  }
+})
+
+test('confirmed legacy EMI expense repair is discoverable on all pages without marking the loan unpaid',()=>{
+  const s=state(),loan={id:randomUUID(),kind:'Loan',name:'Car loan <img>',value:200,currency:'AED',
+    emi:{day:10,left:2,due:'2099-01-10',amount:100,history:[
+      {due:'2026-11-10',confirmed:'2026-11-11',before:400,after:300},
+      {due:'2026-12-10',confirmed:'2026-12-11',before:300,after:200}
+    ]}}
+  s.data.assets.push(loan)
+  for(const tab of ['home','assets','flow']){
+    const doc=dom(screen({...s,tab}))
+    const callout=doc.querySelector('[data-act="emiExpense"]')
+    assert.equal(callout.dataset.due,'2026-12-10')
+    assert.equal(callout.dataset.id,loan.id)
+    assert.match(callout.textContent,/Car loan <img> · 2 confirmed EMIs · Record missing expense/)
+    assert.equal(callout.querySelector('img'),null)
+    assert.equal(doc.querySelector('[data-act="emi"]'),null)
+  }
+})
+
+test('scheduled due EMI payment actions open confirmation directly, even when FX is unavailable',()=>{
+  const s=state(),due=today(),loan={id:randomUUID(),kind:'Loan',name:'INR loan',value:5000,currency:'INR',
+    emi:{day:Number(due.slice(-2)),left:2,due,amount:2500}}
+  s.data.assets.push(loan)
+  for(const tab of ['home','flow']){
+    const doc=dom(screen({...s,tab}))
+    const row=doc.querySelector('.upcoming button[data-act="emi"]')
+    assert.equal(row.dataset.id,loan.id)
+    assert.match(row.textContent,/Confirm payment/)
+    assert.match(row.textContent,/INR 2,500\.00/)
+    assert.equal(row.dataset.tab,undefined)
+    assert.equal(doc.querySelector('.paymentTotal strong'),null)
+  }
+})

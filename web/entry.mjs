@@ -58,20 +58,28 @@ export function syncEntryTitle(form){
 }
 
 export function bindEntry(form,data,t,editing,initialId){
-  const {title,assetId,currency,methodId}=form.elements
+  const {title,assetId,currency,methodId,amount}=form.elements
   const defaults=entryDefaults(data,t,editing,initialId)
   const original=t.currency
+  // A number already typed into a new entry is not converted when an account
+  // changes its currency. Remember the currency in which it was entered.
+  let typedCurrency=currency.value
   function showMethod(){
     form.querySelector('.methodValue').textContent=methodId.selectedOptions[0]?.textContent||'Unspecified'
     form.querySelector('.methodAction').textContent=methodId.value?'Change':'Choose'
   }
   function currencyNote(){
     const box=form.querySelector('.currencyNote')
-    box.hidden=!original||!t.amount||currency.value===original
-    box.textContent=box.hidden?'':'Original amount in '+original+'. Check the amount in '+currency.value+' before saving. No conversion is applied.'
+    const initial=original&&t.amount?original:''
+    const hasAmount=amount?amount.value.trim()!=='':!!t.amount
+    const prior=initial||typedCurrency
+    box.hidden=!hasAmount||!prior||currency.value===prior
+    box.textContent=box.hidden?'':(initial?'Original amount in ':'Amount entered in ')+prior+'. Check the amount in '+currency.value+' before saving. No conversion is applied.'
   }
   function syncAccount(){
     const id=assetId.value,linked=!!id
+    const accountNote=form.querySelector('.accountNote')
+    if(accountNote)accountNote.hidden=linked
     const choice=defaults.choose(id,currency.value)
     // Keep currency in FormData for save and investment routing.
     currency.innerHTML=options(linked?[choice.currency]:currencies,choice.currency)
@@ -84,6 +92,7 @@ export function bindEntry(form,data,t,editing,initialId){
   }
   assetId.addEventListener('change',syncAccount)
   currency.addEventListener('change',currencyNote)
+  amount?.addEventListener('input',()=>{typedCurrency=currency.value;currencyNote()})
   methodId.addEventListener('change',()=>{
     defaults.override(assetId.value,methodId.value)
     showMethod()
