@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { parseHTML } from 'linkedom'
 import { randomUUID } from 'node:crypto'
 import { emptyState } from '../web/ledger.mjs'
-import { screen, login, shift, filtered, today } from '../web/views.mjs'
+import { screen, login, shift, filtered, today, emiHistory, emiDetailsBody } from '../web/views.mjs'
 
 function state(overrides = {}) {
   const bank = { id: randomUUID(), name: 'Current & savings', last4: '0456', kind: 'Bank', value: 500, currency: 'AED' }
@@ -54,7 +54,7 @@ test('dashboard hides net worth and reports six months of activity with read-onl
   assert.equal(doc.querySelector('.worth'), null)
   assert.doesNotMatch(doc.body.textContent, /Net worth|2,286\.85/)
   assert.ok(doc.querySelector('[data-act="mask"]'))
-  assert.deepEqual(contents(doc, '.monthlyTotals strong'), ['AED 2,000.00', 'AED 88.15'])
+  assert.deepEqual(contents(doc, '.monthlyTotals strong'), ['AED 2,000.00', 'AED 88.15', 'AED 1,911.85'])
   assert.equal(doc.querySelector('[data-act="entry"],[data-act="asset"],[data-act="lend"],[data-act="borrow"],.imports'),null)
   assert.equal(doc.querySelector('.spend').dataset.category,'Groceries')
   assert.equal(doc.querySelector('.legend button').dataset.group,'Bank')
@@ -84,7 +84,7 @@ test('asset values and cash flow summaries include linked transactions and suppo
   assert.ok(flow.querySelector('.flowColumns + #finance'))
   assert.ok(flow.querySelector('.entries [data-act="sipReview"]'))
   assert.equal(flow.querySelector('.stats,.investmentSummary,.payday'),null)
-  assert.deepEqual(contents(render(),'.dashTile:last-child strong'),['1,911.85'])
+  assert.deepEqual(contents(render(),'.monthlyTotals .remaining strong'),['AED 1,911.85'])
   assert.deepEqual(contents(render({ tab: 'flow', currency: 'INR' }), '#results .row b'), ['India purchase'])
   for (const q of ['GROCERIES', 'Gmail', '  marKeT '])
     assert.deepEqual(filtered(state({ q })).map(t => t.title), ['Market'])
@@ -188,7 +188,7 @@ test('converts all accounts and activity in both directions without changing ori
   assert.doesNotMatch(dom(screen(s)).body.textContent,/Net worth|7,225\.11/)
   assert.equal(contents(render({fx,tab:'assets'}),'.stats strong')[2],'7,225.11')
   assert.deepEqual(contents(render({fx,tab:'assets'}),'button.row strong'),['2,500.00','213.15','4,938.26'])
-  assert.deepEqual(contents(render({fx}),'.monthlyTotals strong,.dashTile:last-child strong'),['1,907.85','AED 2,000.00','AED 92.15'])
+  assert.deepEqual(contents(render({fx}),'.monthlyTotals strong'),['AED 2,000.00','AED 92.15','AED 1,907.85'])
   assert.deepEqual(contents(render({fx,tab:'assets',currency:'INR'}),'button.row strong'),['62,500.00','5,328.75','1.23 lakh'])
   assert.equal(JSON.stringify(s.data),before)
 })
@@ -277,8 +277,8 @@ test('principal movements are separate from income and expense filters while rem
   assert.deepEqual(filtered({...s,filter:'expense'}).map(t=>t.type),['expense'])
   assert.deepEqual(filtered({...s,filter:'lend'}).map(t=>t.amount),[800])
   const home=dom(screen({...s,tab:'home'}))
-  assert.deepEqual(contents(home,'.monthlyTotals strong'),amounts().slice(0,2))
-  assert.deepEqual(contents(home,'.dashTile:last-child strong'),['1,111.85'])
+  assert.deepEqual(contents(home,'.monthlyTotals strong'),amounts())
+  assert.deepEqual(contents(home,'.monthlyTotals .remaining strong'),['AED 1,111.85'])
   assert.deepEqual(contents(home,'[data-category="Money lent"] b'),[])
   assert.deepEqual(contents(home,'.principalMovements [data-filter="lend"] b'),['−800.00'])
   assert.deepEqual(contents(dom(screen(s)),'.principalMovements [data-filter="lend"] b'),['−800.00'])
@@ -305,14 +305,14 @@ test('monthly principal movement cards reconcile lending, recovery, borrowing an
     const doc=dom(screen({...s,tab}))
     const totals=['AED 18,000.00','AED 2,209.01']
     const remaining='15,920.99'
-    assert.deepEqual(contents(doc,'.monthlyTotals strong'),tab==='home'?totals:[...totals,'AED '+remaining])
+    assert.deepEqual(contents(doc,'.monthlyTotals strong'),[...totals,'AED '+remaining])
     assert.deepEqual(contents(doc,'.principalMovements .dashLine b'),['−8,000.00','+8,000.00','+150.00','−20.00'])
     assert.ok(doc.querySelector('main > .principalMovements + footer'), 'Principal movements must be the last content section on both pages')
     assert.ok(doc.querySelector(tab==='home'?'.overview + .principalMovements':'#finance + .principalMovements'))
     assert.deepEqual(Array.from(doc.querySelectorAll('.principalMovements button'),b=>b.dataset.filter),['lend','collect','borrow','repay'])
     assert.ok(Array.from(doc.querySelectorAll('.principalMovements button')).every(b=>b.dataset.tab==='flow'&&b.dataset.target==='entries'))
     if(tab==='home'){
-      assert.deepEqual(contents(doc,'.dashTile:last-child strong'),[remaining])
+      assert.deepEqual(contents(doc,'.monthlyTotals .remaining strong'),['AED '+remaining])
       assert.deepEqual(contents(doc,'.investmentSummary .dashLine[data-filter=""] b'),[remaining])
     }
     const masked=dom(screen({...s,tab,mask:true}))
@@ -331,6 +331,56 @@ test('principal movements use selected currency and FX conversion in both remain
   doc=dom(screen({...s,fx:{rates:{AED:4,INR:100,USD:1,GBP:0.8,EUR:0.9},date:'2027-01-10'}}))
   assert.deepEqual(contents(doc,'.principalMovements .dashLine b'),['−810.00','+40.00'])
   assert.deepEqual(contents(doc,'.monthlyTotals strong'),['AED 2,000.00','AED 92.15','AED 1,137.85'])
+})
+
+test('dashboard balance tiles use millions or INR crores while monthly totals and drilldowns remain exact',()=>{
+  const s=state()
+  s.data={...emptyState(),assets:[
+    {id:randomUUID(),kind:'Bank',currency:'AED',name:'AED savings',value:1830000},
+    {id:randomUUID(),kind:'Loan',currency:'AED',name:'AED loan',value:210000},
+    {id:randomUUID(),kind:'Bank',currency:'INR',name:'INR savings',value:46200000},
+    {id:randomUUID(),kind:'Loan',currency:'INR',name:'INR loan',value:5300000}
+  ],transactions:[{...s.data.transactions[1],currency:'INR',amount:250000,assetId:null}]}
+  const doc=dom(screen(s))
+  assert.deepEqual(contents(doc,'.dashTile strong'),['AED 1.83 M','AED 0.21 M'])
+  assert.equal(doc.querySelectorAll('.dashTile').length,2)
+  assert.match(doc.querySelector('.dashTile').getAttribute('aria-label'),/AED 1.83 million/)
+  assert.ok(doc.querySelector('.monthlyTotals .remaining[data-target="entries"]'))
+  const inr=dom(screen({...s,currency:'INR'}))
+  assert.deepEqual(contents(inr,'.dashTile strong'),['₹ 4.62 Cr','₹ 0.53 Cr'])
+  assert.deepEqual(contents(inr,'.monthlyTotals strong'),['INR 2,50,000.00','INR 0.00','INR 2,50,000.00'])
+  assert.match(inr.querySelector('.dashTile').getAttribute('aria-label'),/INR 4.62 crore/)
+  assert.deepEqual(contents(dom(screen({...s,currency:'INR',tab:'assets',exactRupees:true})),'.stats strong'),['4,62,00,000.00','53,00,000.00','4,09,00,000.00'])
+  const masked=dom(screen({...s,currency:'INR',mask:true}))
+  assert.deepEqual(contents(masked,'.dashTile strong'),['••••','••••'])
+  assert.doesNotMatch(masked.querySelector('.dashTiles').innerHTML,/4\.62|0\.53/)
+})
+
+test('EMI histories preserve unlinked confirmations and linked expenses open read-only details',()=>{
+  const s=state({tab:'flow'}),account=s.data.assets[0]
+  const loan={id:randomUUID(),kind:'Loan',name:'Personal loan',value:300,currency:'AED',emi:{left:3,day:10,due:'2027-02-10',amount:100,history:[]}}
+  const paid={id:randomUUID(),title:'Loan debit',category:'EMI',type:'expense',amount:100,currency:'AED',date:'2027-01-10',assetId:account.id,source:'sms',emiLoanId:loan.id,emiDue:'2027-01-10'}
+  loan.emi.history=[
+    {due:'2026-12-10',confirmed:'2026-12-10',before:500,after:400},
+    {due:paid.emiDue,confirmed:'2027-01-10',before:400,after:300,transactionId:paid.id,date:paid.date,amount:paid.amount,account:account.id}
+  ]
+  s.data.assets.push(loan);s.data.transactions.push(paid)
+  const history=dom(emiHistory(s.data,loan))
+  const repair=history.querySelector('[data-act="emiExpense"]')
+  assert.equal(repair.textContent,'Record expense')
+  assert.equal(repair.dataset.due,'2026-12-10')
+  assert.equal(repair.dataset.id,loan.id)
+  assert.equal(history.querySelector('[data-act="emiDetails"]').dataset.id,paid.id)
+  assert.match(history.body.textContent,/Expense not linked · loan already updated/)
+  const row=dom(screen(s)).querySelector('[data-id="'+paid.id+'"]')
+  assert.equal(row.dataset.act,'emiDetails')
+  assert.equal(row.querySelector('.editLabel'),null)
+  const detail=dom(emiDetailsBody(s.data,paid))
+  assert.match(detail.body.textContent,/Personal loan/)
+  assert.match(detail.body.textContent,/2027-01-10/)
+  assert.match(detail.body.textContent,/100.00/)
+  assert.equal(detail.querySelector('[data-act="entry"],[data-act="removeTransaction"]'),null)
+  assert.equal(filtered({...s,filter:'expense'}).some(t=>t.id===paid.id),true)
 })
 
 test('scheduled payments follow Dubai today, independent of saved salary dates and the month selector',()=>{

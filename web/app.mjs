@@ -1,7 +1,7 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiEligible,emiCandidates,emiDuplicateMatches,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
-import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails} from './views.mjs'
+import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -142,26 +142,95 @@ async function save(action){
     if(date)s.month=date.slice(0,7)
     s.q='';s.category='';s.filter=''
   }
+  if(['emi','emiExpense'].includes(action.op)){
+    s.tab='flow';s.month=action.payment.date.slice(0,7);s.filter='expense';s.q='';s.category=''
+  }
   sheet.close();draw()
+  if(['emi','emiExpense'].includes(action.op)){
+    const expense=action.payment.existing?'linked':'recorded'
+    return notify(action.op==='emi'?'EMI confirmed · expense '+expense+' · loan updated.':'EMI expense '+expense+' · loan unchanged.')
+  }
   if(action.op.startsWith('budget'))return notify('Commitments updated. No transaction was added.')
   if(action.op==='editFinance')return notify('Changes saved. Balances updated.')
-  notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & Borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='emi'?'Payment confirmed and loan updated.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
+  notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & Borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
 }
 const select=(key,label,list,value)=>`<label>${label}<select name="${key}">${options(list,value)}</select></label>`
 const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" value="${esc(value)}" ${extra}></label>`
 const amount='type="number" inputmode="decimal" step="0.01" required placeholder="0.00"'
 const btn=(text,act='',kind='primary')=>`<button class="${kind}" ${act?'type="button" data-act="'+act+'"':'type="submit"'}>${text}</button>`
 const erase=(act,key,title)=>`<button type="button" data-act="${act}" data-id="${key}" class="danger">${title}</button>`
-function emiForm(a){
-  const due=a.emi.due,payment=installment(a)
-  const possible=s.data.transactions.filter(t=>t.currency===a.currency&&t.type==='expense'&&t.amount===payment&&Math.abs(Date.parse(t.date)-Date.parse(due))<=7*86400000)
-  modal('Confirm EMI payment',`<form>
-    <b>${esc(a.name)} · ${due}</b>
-    <p>Instalment ${a.currency} ${money(payment,a.currency)} · Outstanding ${money(a.value,a.currency)}</p>
-    <p>${possible.length?'Possible matching expenses: '+possible.map(t=>esc(t.title)+' ('+t.date+')').join(', '):'No matching expense found within 7 days. Verify payment with your bank.'}</p>
-    ${input('value','Balance after payment ('+a.currency+')',Number((a.value-payment).toFixed(2)),amount+' min="0"')}
-    <small>Check this estimate against your statement. Confirmation updates the loan only. Record the bank debit separately if missing.</small>
-    ${btn('I confirm this EMI was paid')}${btn('Not paid yet','close','secondary')}</form>`,async f=>save({op:'emi',id:a.id,due,value:Number(f.value)}))
+function emiForm(a,historyDue){
+  const history=historyDue?(a?.emi?.history||[]).find(h=>h.due===historyDue&&!h.transactionId):null
+  if(!a?.emi||(historyDue?!history:!a.emi.due||!a.value||a.emi.due>today()))throw Error('Refresh the EMI schedule and history.')
+  const due=history?.due||a.emi.due
+  const payment=history?Math.max(history.before-history.after, Math.min(history.before,a.emi.amount)):installment(a)
+  const accounts=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&b.currency===a.currency&&!b.inactive)
+  if(!accounts.length)return modal('EMI payment','<p>Add an active bank or cash account in '+a.currency+' first.</p>'+btn('Close','close','secondary'))
+  const accountName=t=>accounts.find(b=>b.id===t.assetId)?.name||'No account linked'
+  const compatible=t=>!t.assetId||accounts.some(b=>b.id===t.assetId)
+  modal(history?'Record past EMI expense':'Confirm EMI payment',`<form id="emiBooking">
+    <b>${esc(a.name)} · Scheduled ${esc(due)}</b>
+    <small>${history?'This instalment is already confirmed. Only its expense will be linked or recorded; your loan balance and schedule will not change.':'Outstanding '+a.currency+' '+money(a.value,a.currency)+' · Suggested payment '+a.currency+' '+money(payment,a.currency)}</small>
+    <div class="pair">${input('amount','Amount paid ('+a.currency+')',Number(payment.toFixed(2)),amount+' min="0.01"')}${input('date','Actual payment date',due,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
+    ${select('booking','Bank entry',[['','Choose how to record the debit'],['new','Record a new debit']],'')}
+    <small id="emiMatches"></small>
+    ${select('account','Paying account',[['','Choose bank or cash account'],...accounts.map(b=>[b.id,b.name+' · '+a.currency])],accounts.length===1?accounts[0].id:'')}
+    ${history?'':input('value','Balance after payment ('+a.currency+')',Number((a.value-payment).toFixed(2)),amount+' min="0"')+'<small>Verify the remaining principal on your statement. The loan reduction may be smaller than the amount paid because of interest.</small>'}
+    <small id="emiPreview" role="status"></small>
+    <label class="warn check" id="emiDistinct" hidden><input type="checkbox" name="distinct" disabled> I checked the matching entries. This is a separate payment, not a duplicate.</label>
+    <small>The full bank EMI payment counts as a monthly expense. Link any already-imported payment instead of entering it twice.</small>
+    ${btn(history?'Record / link expense':'Confirm EMI and expense')}${btn(history?'Cancel':'Not paid yet','close','secondary')}
+  </form>`,async f=>{
+    const form=$('#emiBooking'),el=form.elements
+    const selected=choice(el.booking.value)
+    if(!el.booking.value||el.booking.value!=='new'&&!selected)throw Error('Choose an existing bank entry, a pending alert or a new debit.')
+    if(!el.account.value)throw Error('Choose the paying account.')
+    const data={transactionId:selected?.existing?selected.item.id:id(),account:el.account.value,date:el.date.value,amount:Number(el.amount.value),existing:!!selected?.existing,
+      ...(selected&&!selected.existing?{reviewId:selected.item.id}:{}),...(f.distinct?{distinct:true}:{})}
+    await save({op:history?'emiExpense':'emi',id:a.id,due,payment:data,...(history?{}:{value:Number(f.value)})})
+  })
+  const form=$('#emiBooking'),el=form.elements
+  el.booking.required=el.account.required=true
+  function choice(key){
+    if(key?.startsWith('tx:')){
+      const item=s.data.transactions.find(t=>t.id===key.slice(3)&&emiEligible(t)&&compatible(t))
+      if(item)return {item,existing:true}
+    }
+    if(key?.startsWith('review:')){
+      const item=s.data.reviews.find(t=>t.id===key.slice(7)&&emiEligible(t)&&compatible(t))
+      if(item)return {item,existing:false}
+    }
+    return null
+  }
+  function refresh(selectionChanged=false){
+    let key=el.booking.value
+    let selected=choice(key)
+    if(selectionChanged&&selected){
+      el.date.value=selected.item.date;el.amount.value=selected.item.amount
+      if(selected.item.assetId)el.account.value=selected.item.assetId
+    }
+    const matches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value),el.account.value)
+    const allMatches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value))
+    const label=t=>t.date+' · '+money(t.amount,a.currency)+' · '+t.title+' · '+accountName(t)
+    const possible=[['','Choose how to record the debit'],...allMatches.transactions.filter(t=>emiEligible(t)&&compatible(t)).map(t=>['tx:'+t.id,'Link existing · '+label(t)]),
+      ...allMatches.reviews.filter(compatible).map(t=>['review:'+t.id,'Use pending alert · '+label(t)]),['new','Record a new debit']]
+    if(!possible.some(([v])=>v===key)){key='';selected=null}
+    el.booking.innerHTML=options(possible,key)
+    el.amount.disabled=el.date.disabled=!!selected
+    el.account.disabled=!!selected?.item.assetId
+    const count=matches.transactions.length+matches.reviews.length
+    const allCount=allMatches.transactions.length+allMatches.reviews.length
+    $('#emiMatches').textContent=allCount?allCount+' possible matching bank entr'+(allCount===1?'y':'ies')+' within 7 days. Reuse the correct one; linked EMI entries cannot be reused.':'No matching payment or pending alert found. Check the amount and actual payment date.'
+    const duplicate=key==='new'&&count>0||selected&&!selected.existing&&matches.transactions.length>0||selected?.existing&&!selected.item.assetId&&matches.transactions.some(t=>t.id!==selected.item.id)
+    $('#emiDistinct').hidden=!duplicate
+    el.distinct.disabled=!duplicate;el.distinct.required=!!duplicate;el.distinct.checked=false
+    $('#emiPreview').textContent=selected?.existing?(selected.item.assetId?'Existing expense reused; no second debit.':'Existing expense linked to the selected account; its debit is applied once.'):
+      selected?'Pending bank alert will become the linked EMI expense.':key==='new'?'New expense and bank/cash debit will be recorded.':'Choose an entry to continue.'
+  }
+  el.booking.onchange=()=>refresh(true)
+  el.date.onchange=el.amount.oninput=el.account.onchange=()=>refresh()
+  if(el.value)el.value.oninput=()=>{el.distinct.checked=false}
+  refresh()
 }
 function sipForm(a,j){
   if(!a?.sips?.[j]||!sipDue(a.sips[j]))throw Error('Refresh the SIP schedule.')
@@ -292,7 +361,7 @@ function assetForm(a){
     ${input('remarks','Remarks',a?.remarks||'','maxlength="250" placeholder="Optional"')}
     ${sipDetails(s,a,true)}${navDetails(s,a||{},true)}
     ${(a?.sips||[]).map((p,j)=>p.status==='Active'?`<button type="button" class="secondary" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${p.due?'Edit':'Set'} SIP reminder · ${esc(a.currency)} ${money(p.amount,a.currency)}</button>`:'').join('')}
-    ${a?.emi?`<p>${a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'}</p>${(a.emi.history||[]).map(h=>'<small>EMI '+h.due+' confirmed '+h.confirmed+'</small>').join('')}`:''}
+    ${a?.emi?emiHistory(s.data,a):''}
     <small id="assetHint"></small>
     ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
     const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,depositDate,interestRate,...base}=f
@@ -390,6 +459,7 @@ async function addCategory(){
   }
 }
 function entryForm(t={},review=false){
+  if(!review&&(t?.emiLoanId||t?.emiDue))return modal('EMI expense',emiDetailsBody(s.data,t))
   const editing=!!t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
   const account=initialAccount(s.data,t,editing)
   const key=editing?t.id:id()
@@ -397,6 +467,7 @@ function entryForm(t={},review=false){
   const warnings=[...new Set(t.warnings||[])]
   const possible=sipChoices(s.data,t)
   if(t.sipCandidate||sipHint(t)||possible.length)warnings.push('Possible SIP. Choose Investment to confirm.'+(possible.length?' Suggested funds · '+possible.map(({a})=>a.name).join(', '):''))
+  if(emiDuplicateMatches(s.data,{...t,date,assetId:account||null}).length)warnings.push('This may duplicate a confirmed EMI expense. If it is the same payment, do not save it again.')
   if(t.last4&&!account)warnings.push('No unique match for ••'+t.last4+'. Choose an account or save to cash flow only.')
   else if(t.assetId&&!account)warnings.push('The linked account is unavailable. Check the currency and select an active account.')
   const itemType=t.type||(!t.source?'expense':'')
@@ -427,19 +498,21 @@ function entryForm(t={},review=false){
       </details>
       <div class="warn" id="confirm" hidden></div>
       ${btn('Save transaction')}
-      ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):''}
+      ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?erase('dismiss',t.id,'Dismiss alert'):t.source?btn('Cancel','close','secondary'):''}
     </form>`,async f=>{
       if(addingCategory($('#entryForm')))return categoryError('Add this category or cancel before saving the transaction.')
       const item={id:key,title:f.title.trim()||f.category,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),methodId:f.methodId,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
       const reportedBalance=code===item.currency&&(!account||account===item.assetId)?t.balance??null:null
       const warnings=warningsFor(s.data,item,reportedBalance)
       if(t.amount&&t.currency&&t.currency!==item.currency)warnings.push('Currency changed from '+t.currency+' to '+item.currency+'. Verify the amount in '+item.currency+'.')
-      if(warnings.length&&!f.confirm){
+      const emiDuplicate=emiDuplicateMatches(s.data,item).length>0
+      if(warnings.length&&!f.confirm||emiDuplicate&&!f.distinctEmi){
         const el=$('#confirm')
-        el.innerHTML=warnings.map(esc).join('<br>')+'<label class="check"><input type="checkbox" name="confirm" required> I checked the details. Save anyway.</label>';el.hidden=false
-        el.scrollIntoView({block:'nearest'});return
+        el.innerHTML=warnings.map(esc).join('<br>')+'<label class="check"><input type="checkbox" name="confirm" required> I checked the details. Save anyway.</label>'+
+          (emiDuplicate?'<label class="check"><input type="checkbox" name="distinctEmi" required> This is a different payment from the confirmed EMI, not the same debit. '+(review?'Dismiss this alert instead if it duplicates the EMI.':'Cancel if this is the same EMI.')+'</label>':'')
+        el.hidden=false;el.scrollIntoView({block:'nearest'});return
       }
-      await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance})
+      await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance,...(f.distinctEmi?{distinctEmi:true}:{})})
     })
   const form=$('#entryForm')
   bindEntry(form,s.data,t,editing,account)
@@ -652,6 +725,12 @@ async function click(b){
     case 'income':case 'expense':openShortcut(act);break
     case 'entry':entryForm(s.data.transactions.find(t=>t.id===key));break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
+    case 'emiExpense':emiForm(s.data.assets.find(a=>a.id===key),b.dataset.due);break
+    case 'emiDetails':{
+      const t=s.data.transactions.find(t=>t.id===key&&t.emiLoanId)
+      if(!t)throw Error('Refresh the EMI expense.')
+      modal('EMI expense',emiDetailsBody(s.data,t));break
+    }
     case 'navSearch':await navSearch();break
     case 'navRefresh':{
       const row=await api('nav',{})
@@ -743,7 +822,7 @@ document.addEventListener('input',e=>{
   }
   if(el.name==='number'&&el.form?.elements.last4&&/\d{4}$/.test(el.value))el.form.elements.last4.value=el.value.slice(-4)
   if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
-  if(el.form?.id==='entryForm'&&el.name!=='confirm'){
+  if(el.form?.id==='entryForm'&&!['confirm','distinctEmi'].includes(el.name)){
     $('#confirm').replaceChildren();$('#confirm').hidden=true
   }
 })
@@ -979,7 +1058,7 @@ function transferForm(){
 }
 
 function sipReview(){
-  const rows=s.data.transactions.filter(t=>t.type==='expense'&&!t.agreementId&&!t.transferId)
+  const rows=s.data.transactions.filter(t=>t.type==='expense'&&!t.agreementId&&!t.transferId&&!t.emiLoanId&&!t.emiDue)
     .sort((a,b)=>Number(sipHint(b))-Number(sipHint(a))||b.date.localeCompare(a.date))
   const funds=s.data.assets.filter(isSip)
   const optionsFor=t=>{
@@ -1044,7 +1123,7 @@ function investmentForm(a,t={},review=false,sale=false,forced=null){
   const plans=(a.sips||[]).map((p,j)=>({p,j})).filter(({p})=>!sale&&sipDue(p))
   const match=plans.filter(({p})=>p.amount===t.amount&&Math.abs(Date.parse(t.date)-Date.parse(p.due))<=7*86400000)
   const pre=forced??(match.length===1?match[0].j:null)
-  const debit=s.data.transactions.filter(x=>x.currency===code&&x.assetId&&!x.agreementId&&!x.sipDue&&
+  const debit=s.data.transactions.filter(x=>x.currency===code&&x.assetId&&!x.agreementId&&!x.sipDue&&!x.emiLoanId&&!x.emiDue&&
     (sale?x.type==='income':x.type==='expense'||x.type==='investment'&&(!x.holdingId||x.holdingId===a.id)))
   const acct=s.data.assets.filter(b=>['Bank','Cash','Credit card'].includes(b.kind)&&b.currency===code&&!b.inactive)
   const account=t.assetId||matchAsset(s.data,t)?.id

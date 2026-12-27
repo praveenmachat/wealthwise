@@ -141,6 +141,9 @@ export function warningsFor(data, item, reportedBalance = null) {
     && t.currency === item.currency && t.amount === item.amount)) {
     warnings.push('A similar transaction already exists. Check for a duplicate before saving.')
   }
+  if (emiDuplicateMatches(data,item).length) {
+    warnings.push('This may duplicate an already recorded EMI payment. Reuse or dismiss it unless this is a separate debit.')
+  }
   if (reportedBalance != null) {
     const reported = cents(reportedBalance)
     const bank = data.assets.find(a => a.kind === 'Bank' && a.id === item.assetId && a.currency === item.currency)
@@ -340,6 +343,95 @@ function remove(records, id) {
 export function installment(a){
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
+// EMI principal and its cash debit belong to a single confirmation. An existing
+// debit may be linked once, including an older unlinked cash-flow expense.
+export const emiEligible = t => t?.type==='expense' && !t.emiLoanId && !t.emiDue &&
+  !t.agreementId && !t.transferId && !t.holdingId && !t.sipDue && !t.reclassified
+const emiLinked = t => !!(t?.emiLoanId || t?.emiDue)
+const emiAccountMatches = (t,account) => !account || !t.assetId || t.assetId===account
+const emiNear = (t,date,amount,code,account) => t?.type==='expense' && t.currency===code &&
+  t.amount===amount && amount>0 && validDate(t.date) && validDate(date) &&
+  Math.abs(Date.parse(t.date)-Date.parse(date))<=7*86400000 && emiAccountMatches(t,account)
+
+export function emiCandidates(data,loan,date,amount,account='') {
+  const near=t=>emiNear(t,date,amount,loan?.currency,account)
+  const transactions=data.transactions.filter(t=>(emiEligible(t)||emiLinked(t))&&near(t))
+  const reviews=data.reviews.filter(t=>emiEligible(t)&&near(t))
+  return {transactions,reviews}
+}
+
+export function emiDuplicateMatches(data,item) {
+  if(item?.type!=='expense')return []
+  return data.transactions.filter(t=>emiLinked(t)&&t.id!==item.id&&
+    emiNear(t,item.date,item.amount,item.currency,item.assetId))
+}
+
+function emiPayment(data,loan,due,payment,principal) {
+  fields(payment,['transactionId','account','date','amount','existing','reviewId','distinct'])
+  const id=uuid(payment.transactionId), accountId=uuid(payment.account), {date,amount}=payment
+  check(typeof payment.existing==='boolean','Choose to link an existing debit or record a new one.')
+  check(validDate(date)&&date<=dubaiToday()&&cents(amount)>0,'Enter a valid payment date and amount.')
+  check(principal>0&&principal<=cents(amount),'The principal reduction cannot exceed the amount paid.')
+  const account=data.assets.find(a=>a.id===accountId&&['Bank','Cash'].includes(a.kind)&&!a.inactive)
+  check(account&&account.currency===loan.currency,'Select an active bank or cash account in the loan currency.')
+  check(!data.transactions.some(t=>t.emiLoanId===loan.id&&t.emiDue===due),'This instalment already has a linked debit.')
+  const old=data.transactions.find(t=>t.id===id)
+  const exact=t=>emiEligible(t)&&t.currency===loan.currency&&t.date===date&&t.amount===amount&&emiAccountMatches(t,accountId)
+  let item,reviews=data.reviews
+  if(payment.existing){
+    check(!payment.reviewId&&exact(old),'Select an unlinked expense with the same date, amount, currency and account.')
+    if(!old.assetId)check(payment.distinct===true||!emiCandidates(data,loan,date,amount,accountId).transactions.some(t=>t.id!==old.id),
+      'Another matching debit exists. Link that debit or explicitly confirm the separate account posting.')
+    // The original posted debit retains all accounting fields. Adding an
+    // account to an unlinked expense applies that cash movement exactly once.
+    item={...old,assetId:accountId}
+  }else{
+    check(!old,'Payment already recorded.')
+    const review=payment.reviewId?data.reviews.find(t=>t.id===uuid(payment.reviewId)):null
+    check(!payment.reviewId||exact(review),'Select an eligible alert with the same date, amount, currency and account.')
+    const candidates=emiCandidates(data,loan,date,amount,accountId)
+    check(payment.distinct===true||(!candidates.transactions.length&&(review||!candidates.reviews.length)),
+      'A matching debit or alert exists. Link it or explicitly confirm a separate payment.')
+    check(!data.reviews.some(t=>t.id===id&&t!==review),'Choose a unique payment record.')
+    const category=catalog(data,'expense').find(c=>categoryKey(c.name)===categoryKey('EMI'))?.name||'EMI'
+    item=transactionRecord(data,{id,type:'expense',title:review?.title||('EMI · '+loan.name).slice(0,120),
+      category:review?.category||category,amount,date,currency:loan.currency,assetId:accountId,
+      source:review?.source||'manual',...(review?.methodId?{methodId:review.methodId}:{})})
+    if(review)reviews=remove(reviews,review.id)
+  }
+  const transaction={...item,emiLoanId:loan.id,emiDue:due}
+  return {transactions:upsert(data.transactions,transaction),reviews,
+    link:{transactionId:id,date,amount,account:accountId}}
+}
+
+function confirmEmi(data,action) {
+  const repairing=action.op==='emiExpense'
+  fields(action,repairing?['op','id','due','payment']:['op','id','due','value','payment'])
+  const loan=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Loan')
+  const plan=loan?.emi,today=dubaiToday()
+  check(plan&&validDate(action.due)&&action.due<=today,'Select a valid EMI instalment.')
+  let value=loan.value,emi
+  if(repairing){
+    const history=plan.history||[]
+    const index=history.findIndex(h=>h.due===action.due)
+    const h=history[index]
+    check(h&&!h.transactionId,'This historical EMI does not need a debit or is already linked.')
+    const payment=emiPayment(data,loan,h.due,action.payment,cents(h.before)-cents(h.after))
+    emi={...plan,history:history.map((entry,i)=>i===index?{...entry,...payment.link}:entry)}
+    return {...data,transactions:payment.transactions,reviews:payment.reviews,
+      assets:data.assets.map(a=>a===loan?{...a,emi}:a)}
+  }
+  check(plan.due===action.due&&loan.value>0,'This instalment is not due or was already confirmed.')
+  const left=cents(action.value),before=cents(value)
+  check(left>=0&&left<before,'Check the outstanding balance after payment.')
+  const payment=emiPayment(data,loan,plan.due,action.payment,before-left)
+  const next=monthlyDate(plan.due,plan.day)
+  emi={...plan,due:left?next:null,left:left?Math.max(1,plan.left-1):0,
+    history:[...(plan.history||[]),{due:plan.due,confirmed:today,before:value,after:action.value,...payment.link}]}
+  return {...data,transactions:payment.transactions,reviews:payment.reviews,
+    assets:data.assets.map(a=>a===loan?{...a,value:action.value,emi}:a)}
+}
+
 export function apply(data, action) {
   if(['paydaySetup','budgetItem','budgetRemove','budgetPaid'].includes(action?.op))return budgetChange(data,action)
   if(action?.op==='invest')return invest(data,action)
@@ -360,8 +452,11 @@ export function apply(data, action) {
   }
   if(action?.op==='finance')return finance(data,action)
   if(action?.op==='editFinance')return editFinance(data,action)
-  if(['transaction','removeTransaction'].includes(action?.op))
-    check(!data.transactions.some(t=>(t.agreementId||t.transferId||['investment','redemption'].includes(t.type))&&t.id===uuid(action.item?.id??action.id)),'Use Lending & Borrowing for linked entries.')
+  if(['transaction','removeTransaction'].includes(action?.op)){
+    const id=uuid(action.item?.id??action.id)
+    check(!data.transactions.some(t=>emiLinked(t)&&t.id===id),'A linked EMI payment cannot be edited or deleted as an ordinary transaction.')
+    check(!data.transactions.some(t=>(t.agreementId||t.transferId||['investment','redemption'].includes(t.type))&&t.id===id),'Use Lending & Borrowing for linked entries.')
+  }
   if(action?.op==='assetCategory'){
     fields(action,['op','item'])
     return saveCategory(data,action.item)
@@ -399,20 +494,7 @@ export function apply(data, action) {
     }
     return {...data,assets:data.assets.map(a=>a===fund?{...a,value,...(navHolding?{navHolding}:{}),fundType:'sip',sips:a.sips.map((p,i)=>i===action.plan?updated:p)}:a)}
   }
-  if(action?.op==='emi'){
-    fields(action,['op','id','due','value'])
-    const loan=data.assets.find(a=>a.id===uuid(action.id)&&a.kind==='Loan')
-    const plan=loan?.emi
-    const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
-    check(plan?.due&&plan.due===action.due&&plan.due<=today&&loan.value>0,'This instalment is not due or was already confirmed.')
-    const left=cents(action.value)
-    check(left>=0&&left<cents(loan.value),'Check the outstanding balance after payment.')
-    const [y,m]=plan.due.split('-').map(Number)
-    const next=new Date(Date.UTC(y,m,Math.min(plan.day,new Date(Date.UTC(y,m+1,0)).getUTCDate())))
-    const emi={...plan,due:left?next.toISOString().slice(0,10):null,left:left?Math.max(1,plan.left-1):0,
-      history:[...(plan.history||[]),{due:plan.due,confirmed:today,before:loan.value,after:action.value}]}
-    return {...data,assets:data.assets.map(a=>a===loan?{...a,value:action.value,emi}:a)}
-  }
+  if(['emi','emiExpense'].includes(action?.op))return confirmEmi(data,action)
   if (action?.op === 'snapshot') {
     check(Array.isArray(action.rows) && action.rows.length && action.rows.length<=15,'Select at least one asset.')
     const used=new Set()
@@ -446,7 +528,7 @@ export function apply(data, action) {
     return { ...data, assets: upsert(data.assets, assetRecord(data, action.item)) }
   }
   if (action?.op === 'transaction') {
-    fields(action, ['op', 'item', 'confirmed', 'reviewId', 'reportedBalance'])
+    fields(action, ['op', 'item', 'confirmed', 'reviewId', 'reportedBalance', 'distinctEmi'])
     const item = transactionRecord(data, action.item)
     const review = action.reviewId == null ? null : uuid(action.reviewId)
     const reviews = review ? remove(data.reviews, review) : data.reviews
@@ -456,6 +538,8 @@ export function apply(data, action) {
     const sameCurrency = !pending?.currency || pending.currency === item.currency
     const reported = action.reportedBalance ?? (sameAccount && sameCurrency ? pending?.balance : null)
     const warnings = warningsFor(data, item, reported)
+    check(!emiDuplicateMatches(data,item).length || action.distinctEmi === true,
+      'This may duplicate an EMI payment. Explicitly confirm this is a separate debit.')
     check(!warnings.length || action.confirmed === true, warnings.join(' '))
     return { ...data, reviews, transactions: upsert(data.transactions, item) }
   }
@@ -464,6 +548,8 @@ export function apply(data, action) {
   if (action.op === 'removeTransaction') return { ...data, transactions: remove(data.transactions, id) }
   if (action.op === 'dismiss') return { ...data, reviews: remove(data.reviews, id) }
   check(action.op === 'removeAsset', 'Unknown update.')
+  check(!data.transactions.some(t=>t.emiLoanId===id)&&!data.assets.some(a=>a.id===id&&a.emi?.history?.some(h=>h.transactionId)),
+    'This loan has linked EMI history and cannot be deleted.')
   check(!data.assets.some(a=>a.id===id&&a.agreement)&&!data.transactions.some(t=>t.assetId===id&&t.agreementId),'This record has linked lending or borrowing history.')
   check(!data.transactions.some(t=>t.assetId===id||t.holdingId===id)&&!data.reviews.some(t=>t.assetId===id),'Account has linked transactions. Deactivate it in Master Data instead.')
   return { ...data, assets: remove(data.assets, id) }
@@ -695,10 +781,10 @@ function transfer(d,f){
 export const investmentAsset=a=>!a.agreement&&!['Bank','Cash','Credit card','Loan'].includes(a.kind)
 export function sipHint(t){
   const text=[t.title,t.category,t.description].join(' ')
-  return t.type==='expense'&&!t.agreementId&&!/\b(fees?|tax|charges?|penalty|failed|brokerage|reversal|refund|bounce|cancelled)\b/i.test(text)&&/\b(?:sips?|systematic investment(?: plan)?)\b/i.test(text)
+  return t.type==='expense'&&!t.agreementId&&!emiLinked(t)&&!/\b(fees?|tax|charges?|penalty|failed|brokerage|reversal|refund|bounce|cancelled)\b/i.test(text)&&/\b(?:sips?|systematic investment(?: plan)?)\b/i.test(text)
 }
 export function sipChoices(data,t){
-  if(t.type!=='expense'||!validDate(t.date)||!t.amount)return []
+  if(t.type!=='expense'||emiLinked(t)||!validDate(t.date)||!t.amount)return []
   return data.assets.flatMap(a=>a.currency!==t.currency||!isSip(a)?[]:(a.sips||[]).flatMap((p,j)=>
     p.status==='Active'&&p.due&&p.amount===t.amount&&Math.abs(Date.parse(p.due)-Date.parse(t.date))<=7*86400000?[{a,p,j}]:[]))
 }
@@ -722,7 +808,7 @@ function reclassify(data,f){
   check(ids.size===f.ids.length,'Duplicate selection.')
   const transactions=data.transactions.map(t=>{
     if(!ids.delete(t.id))return t
-    check(t.type==='expense'&&!t.agreementId&&!t.transferId,'Choose only existing SIP expenses.')
+    check(t.type==='expense'&&!t.agreementId&&!t.transferId&&!emiLinked(t),'Choose only unlinked existing SIP expenses.')
     return {...t,type:'investment',category:'SIP',previousCategory:t.category,reclassified:true}
   })
   check(!ids.size,'Refresh before moving these payments.')
@@ -738,7 +824,7 @@ function invest(data,f){
   check(account&&account.currency===a.currency,'Select a matching active account.')
   const old=data.transactions.find(t=>t.id===id)
   if(f.existing){
-    check(old&&!old.agreementId&&!old.transferId&&!old.sipDue&&old.type!=='redemption'&&
+    check(old&&!old.agreementId&&!old.transferId&&!old.sipDue&&!emiLinked(old)&&old.type!=='redemption'&&
       (sale?old.type==='income':['expense','investment'].includes(old.type))&&
       old.currency===a.currency&&old.date===f.date&&old.amount===f.amount&&old.assetId===account.id&&
       (!old.holdingId||old.holdingId===a.id),'The existing payment must match the account, currency, date and amount.')

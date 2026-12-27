@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mockStore } from './storage-mock.mjs'
 import { ownerId, publicUserId } from '../server/login.mjs'
-import { emptyState } from '../web/ledger.mjs'
+import { emptyState, balance } from '../web/ledger.mjs'
 
 // Use the deployed handlers, substituting only Google's HTTP responses and the
 // Netlify runtime. No session cookie, ledger result or revision is fabricated.
@@ -118,6 +118,43 @@ test('ledger CRUD persists across requests and a stale client cannot replace a n
   assert.deepEqual(state.data.transactions, [])
   await save({ op: 'removeAsset', id: asset.id })
   assert.deepEqual(state.data.assets, [])
+})
+
+test('EMI and its bank transaction commit atomically and stale or duplicate import writes leave balances unchanged',async t=>{
+  const cookie=await setup(t),id=ownerId()
+  const bank={...asset,value:1000}
+  const loan={id:randomUUID(),kind:'Loan',currency:'AED',name:'Personal loan',value:500,
+    emi:{day:20,left:5,due:'2025-01-20',amount:100}}
+  await storage.commit(id,{...emptyState(),assets:[bank,loan]},1)
+  const before=await result(await read(cookie)),transactionId=randomUUID()
+  const action={op:'emi',id:loan.id,due:loan.emi.due,value:420,
+    payment:{transactionId,account:bank.id,date:loan.emi.due,amount:100,existing:false}}
+  await result(await write(cookie,before.revision,{...action,payment:{...action.payment,account:randomUUID()}}),400)
+  assert.deepEqual(await result(await read(cookie)),before)
+
+  const after=await result(await write(cookie,before.revision,action))
+  assert.equal(after.revision,before.revision+1)
+  assert.deepEqual(await result(await read(cookie)),after)
+  assert.equal(after.data.transactions.length,1)
+  assert.equal(after.data.transactions[0].id,transactionId)
+  assert.equal(after.data.transactions[0].emiLoanId,loan.id)
+  assert.equal(balance(after.data,bank),900)
+  const updatedLoan=after.data.assets.find(a=>a.id===loan.id)
+  assert.equal(updatedLoan.value,420)
+  assert.equal(updatedLoan.emi.history.at(-1).transactionId,transactionId)
+  await result(await write(cookie,before.revision,action),409)
+  await result(await write(cookie,after.revision,action),400)
+
+  const imported={...purchase,assetId:bank.id,amount:100,date:loan.emi.due,id:randomUUID(),source:'sms'}
+  for(const duplicate of [{confirmed:true},{distinctEmi:true}]){
+    const rejected=await result(await write(cookie,after.revision,{op:'transaction',item:imported,...duplicate}),400)
+    assert.match(rejected.error,/EMI/i)
+    assert.deepEqual(await result(await read(cookie)),after)
+  }
+  const distinct=await result(await write(cookie,after.revision,{op:'transaction',item:imported,confirmed:true,distinctEmi:true}))
+  assert.equal(distinct.data.transactions.length,2)
+  assert.equal(balance(distinct.data,bank),800)
+  assert.deepEqual(distinct.data.assets.find(a=>a.id===loan.id),updatedLoan)
 })
 
 test('Gmail connection and deduplication data survive edits without reaching ledger responses', async t => {

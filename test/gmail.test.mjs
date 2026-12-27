@@ -2,6 +2,9 @@ import { mockStore } from './storage-mock.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { selectedSenders, ingest } from '../server/gmail-alerts.mjs'
+import { randomUUID } from 'node:crypto'
+import { apply, balance, emptyState } from '../web/ledger.mjs'
+import { parseAlert } from '../web/parse.mjs'
 
 const conn = {
   auto: true, senders: ['alerts@bank.example'], email: 'user@example.org',
@@ -41,6 +44,104 @@ test('Gmail auto-posts a verified purchase once and routes cross-source duplicat
   assert.equal(data.transactions.length, 1)
   assert.equal(data.processed.length, 2)
   assert.doesNotMatch(JSON.stringify(data), /Dear Customer|alerts@|bank\.example|credit limit/i)
+})
+
+// Deliberately no EMI/loan wording: ordinary bank purchases must still be
+// caught when their account, amount and nearby date match a confirmed EMI.
+const emiConnection={...conn,scan_from:'2025-01-01T00:00:00Z'}
+function emiMessage(id,date='2025-01-20',last4='1234',amount='145.50'){
+  const day=date.slice(-2)+'-JAN-2025'
+  const body='Dear Customer, Your Card XXXX'+last4+' has been used for AED '+amount+' at FINANCE COMPANY on '+day+'.'
+  const mail=message(id,part(body))
+  mail.internalDate=String(Date.parse(date+'T12:00:00Z'))
+  const parsed=parseAlert(body,{source:'gmail',today:date})
+  assert.equal(parsed.confidence,'high')
+  return mail
+}
+function emiWorkspace(){
+  const bank={id:randomUUID(),kind:'Bank',last4:'1234',currency:'AED',name:'Bank',value:1000}
+  const other={...bank,id:randomUUID(),last4:'5678',name:'Other bank'}
+  const loan={id:randomUUID(),kind:'Loan',currency:'AED',name:'Personal loan',value:1000,
+    emi:{day:20,left:5,due:'2025-01-20',amount:145.5}}
+  return {bank,other,loan,data:{...emptyState(),assets:[bank,other,loan]}}
+}
+function applyEmi(data,bank,loan,transactionId,extra={}){
+  return apply(data,{op:'emi',id:loan.id,due:loan.emi.due,value:900,
+    payment:{transactionId,account:bank.id,date:loan.emi.due,amount:145.5,existing:false,...extra}})
+}
+test('verified generic Gmail debits matching a booked EMI stay in review instead of posting a second bank expense',()=>{
+  const {bank,other,loan,data:base}=emiWorkspace(),transactionId=randomUUID()
+  let data=applyEmi(base,bank,loan,transactionId)
+  assert.equal(data.transactions.length,1)
+  assert.equal(balance(data,bank),854.5)
+  assert.equal(data.transactions[0].emiLoanId,loan.id)
+
+  const same=emiMessage('same-date'),
+    nearby=emiMessage('nearby-date','2025-01-21'),
+    unidentified=emiMessage('unknown-account','2025-01-22','9999')
+  for(const mail of [same,nearby,unidentified]){
+    assert.equal(ingest(data,emiConnection,mail),'review')
+    assert.match(data.reviews[0].warnings.join(' '),/EMI/i)
+    assert.equal(data.transactions.length,1)
+    assert.equal(balance(data,bank),854.5)
+    assert.equal(data.assets.find(a=>a.id===loan.id).value,900)
+    assert.equal(ingest(data,emiConnection,mail),'skipped')
+  }
+  assert.equal(data.reviews.length,3)
+  assert.equal(data.processed.length,3)
+  const original=structuredClone(data.transactions[0]),processed=[...data.processed]
+  const review=data.reviews.find(r=>r.date==='2025-01-20')
+  const imported={id:randomUUID(),title:review.title,category:review.category,type:review.type,amount:review.amount,
+    date:review.date,currency:review.currency,assetId:review.assetId,source:'gmail'}
+  assert.throws(()=>apply(data,{op:'transaction',item:imported,reviewId:review.id,confirmed:true}),/EMI/i)
+  assert.equal(data.reviews.length,3)
+  data=apply(data,{op:'dismiss',id:review.id})
+  assert.equal(data.reviews.length,2)
+  assert.deepEqual(data.transactions,[original])
+  assert.deepEqual(data.processed,processed)
+  assert.equal(ingest(data,emiConnection,same),'skipped')
+  // A different identifiable bank account, different amount or date outside
+  // the EMI window must not be mistaken for this repayment.
+  for(const mail of [emiMessage('other-account','2025-01-23','5678'),
+    emiMessage('different-amount','2025-01-24','1234','120.75'),
+    emiMessage('outside-window','2025-01-28')]){
+    assert.equal(ingest(data,emiConnection,mail),'posted')
+  }
+  assert.equal(data.transactions.length,4)
+  assert.equal(balance(data,other),854.5)
+})
+
+test('an existing auto-posted Gmail debit can be reused when the EMI is confirmed',()=>{
+  const {bank,loan,data}=emiWorkspace()
+  assert.equal(ingest(data,emiConnection,emiMessage('payment-before-confirmation')),'posted')
+  const original=structuredClone(data.transactions[0])
+  const updated=applyEmi(data,bank,loan,original.id,{existing:true})
+  assert.equal(updated.transactions.length,1)
+  for(const key of ['id','title','source','amount','date','assetId','currency','type']){
+    assert.equal(updated.transactions[0][key],original[key])
+  }
+  assert.equal(updated.transactions[0].emiLoanId,loan.id)
+  assert.equal(updated.transactions[0].emiDue,loan.emi.due)
+  assert.equal(balance(updated,bank),854.5)
+  assert.equal(updated.assets.find(a=>a.id===loan.id).emi.history.at(-1).transactionId,original.id)
+  assert.deepEqual(updated.processed,data.processed)
+})
+
+test('confirming an EMI using a pending Gmail alert consumes it exactly once',()=>{
+  const {bank,loan,data}=emiWorkspace(),mail=emiMessage('review-before-confirmation')
+  assert.equal(ingest(data,{...emiConnection,auto:false},mail),'review')
+  assert.equal(data.transactions.length,0)
+  const review=data.reviews[0],transactionId=randomUUID()
+  const updated=applyEmi(data,bank,loan,transactionId,{reviewId:review.id})
+  assert.equal(updated.reviews.length,0)
+  assert.equal(updated.transactions.length,1)
+  assert.equal(updated.transactions[0].source,'gmail')
+  assert.equal(updated.transactions[0].emiLoanId,loan.id)
+  assert.equal(updated.transactions[0].id,transactionId)
+  assert.equal(balance(updated,bank),854.5)
+  assert.deepEqual(updated.processed,data.processed)
+  assert.equal(ingest(updated,emiConnection,mail),'skipped')
+  assert.equal(updated.transactions.length,1)
 })
 
 test('Gmail skips old messages, mismatched senders, forged authentication and attachments', () => {

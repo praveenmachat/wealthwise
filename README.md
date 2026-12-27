@@ -29,6 +29,12 @@ Use Node 24, npm install, npm test and npm run build. Use Netlify Dev with devel
 
 Deposits need a deposit date and an annual interest rate (0 to 100, up to four decimals). This covers the built-in Deposit type and custom categories whose name contains "deposit" or "FD". Records saved earlier show "Not provided" until they are edited; balance updates from Scan asset do not require the details. Both are optional fields (`depositDate`, `interestRate`) in the workspace document, so no database migration is needed.
 
+### Scheduled EMI payments
+
+Confirm a due EMI using the actual payment amount, payment date, paying bank or cash account and verified outstanding loan balance. Choose an existing expense if the debit has already been imported, or use a matching pending Gmail alert or record a new debit. Similar debits require an explicit separate-payment confirmation; a linked EMI also warns on later imports and cannot be posted again without confirming a genuinely separate payment. The expense, account balance effect, loan balance, payment history and next schedule are saved as one revision-checked ledger update. The full bank-loan instalment is a monthly cash expense; the principal decrease is the change to the verified outstanding loan balance.
+
+Earlier confirmation history is not automatically backfilled. Open the loan's payment history and record or link the missing expense against the confirmed instalment without changing the loan balance or schedule again. Verify the original account and bank statement before recording a historical debit.
+
 ### SIP and lump-sum funds
 
 Asset Management groups recorded SIP plans under **SIP Funds** and other mutual funds under **Lump Sum Funds**. Holdings without an investment method are flagged for confirmation. INR SIPs can be linked to their exact AMFI scheme by code or name/ISIN search; manually enter the total allotted units. The server fetches the official AMFI latest NAV report, calculates the value from those units, and records the NAV date and up to 730 observed valuations. The daily function checks the owner's funds at 22:30 Dubai time and again at 08:30 for delayed data. Refresh NAV is available in the SIP group for all users; beta users refresh manually. No past valuations are reconstructed, and failed/older NAV downloads never overwrite the last verified NAV. SIP confirmations accept the new total units after allotment; existing unlinked SIP reminders remain supported.
