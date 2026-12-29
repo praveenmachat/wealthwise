@@ -108,6 +108,11 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .agreementSummary b{display:block;margin-top:6px}
 .agreementActions{display:flex;gap:8px;flex-wrap:wrap}
 .agreementActions .secondary{flex:auto;padding-inline:12px}
+.loanSettings h3{font-size:16px;margin:4px 0 0}
+.loanSettings{border-top:1px solid var(--border);padding-top:12px}
+.emiBalance{gap:10px}
+.emiBalanceCard{display:flex;flex-direction:column;gap:6px;background:#f1f7f4;border:1px solid var(--border);border-radius:12px;padding:14px}
+.emiBalanceCard strong{font-size:20px;color:var(--green);overflow-wrap:anywhere}
 .loanHistory h3{font-size:16px;margin:4px 0 8px}
 .loanHistory .line{padding:10px 0;border-top:1px solid var(--border)}
 .loanHistory small{margin-top:3px}
@@ -469,7 +474,7 @@ button.paymentRow:hover{background:#f5f9f6}
  #results .row:has(>.symbol)>.symbol,.assetGroup button.row:has(>.symbol)>.symbol{grid-row:1/3;align-self:start}
  #results .row:has(>.symbol)>.grow,.assetGroup button.row:has(>.symbol)>.grow{grid-column:2;grid-row:1}
  #results .row:has(>.symbol)>strong,.assetGroup button.row:has(>.symbol)>strong,.assetGroup button.row:has(>.symbol)>.positionValue{grid-column:2;grid-row:2;max-width:100%;justify-self:start;text-align:left}
- #results .row:has(>.symbol)>.editLabel,.assetGroup button.row:has(>.symbol)>svg{grid-column:3;grid-row:1/3;align-self:center}
+ #results .row:has(>.symbol)>.editLabel,.assetGroup button.row:has(>.symbol)>.editLabel,.assetGroup button.row:has(>.symbol)>svg{grid-column:3;grid-row:1/3;align-self:center}
  .assetGroup>button.row{padding-inline:5px}
  .linkedEntry>.textbtn{min-width:36px}
  .quickEntry .secondary{white-space:normal;line-height:1.35}

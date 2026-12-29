@@ -1,7 +1,7 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiEligible,emiCandidates,emiDuplicateMatches,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,emiDuplicateMatches,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
-import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody} from './views.mjs'
+import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody,loanFields,loanConfirmBalance,emiBookingDefaults} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -229,17 +229,18 @@ function emiForm(a,historyDue){
   if(!accounts.length)return modal('EMI payment','<p>Add an active bank or cash account in '+a.currency+' first.</p>'+btn('Close','close','secondary'))
   const accountName=t=>accounts.find(b=>b.id===t.assetId)?.name||'No account linked'
   const compatible=t=>!t.assetId||accounts.some(b=>b.id===t.assetId)
+  const defaults=emiBookingDefaults(s.data,a,due,Number(payment.toFixed(2)),accounts)
+  const mode=emiBalanceMode(a)
   modal(history?'Record past EMI expense':'Confirm EMI payment',`<form id="emiBooking">
     <b>${esc(a.name)} · Scheduled ${esc(due)}</b>
-    <small>${history?'This instalment is already confirmed. Only its expense will be linked or recorded; your loan balance and schedule will not change.':'Outstanding '+a.currency+' '+money(a.value,a.currency)+' · Suggested payment '+a.currency+' '+money(payment,a.currency)}</small>
-    <div class="pair">${input('amount','Amount paid ('+a.currency+')',Number(payment.toFixed(2)),amount+' min="0.01"')}${input('date','Actual payment date',due,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
-    ${select('booking','Bank transaction',[['','Choose how to record the debit'],['new','Record a new debit']],'')}
+    <small>${history?'This instalment is already confirmed. Only its expense will be linked or recorded; your loan balance and schedule will not change.':'Current outstanding · '+a.currency+' '+money(a.value,a.currency)}</small>
+    <div class="pair">${input('amount','Amount paid ('+a.currency+')',Number(payment.toFixed(2)),amount+' min="0.01"')}${input('date','Payment date',due,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
+    ${select('account','Paying account',[['','Choose bank or cash account'],...accounts.map(b=>[b.id,b.name+' · '+a.currency])],defaults.account)}
+    ${select('booking','Bank transaction',[['','Choose a matching entry'],['new','Record a new debit']],defaults.booking)}
     <small id="emiMatches" role="status"></small>
-    ${select('account','Paying account',[['','Choose bank or cash account'],...accounts.map(b=>[b.id,b.name+' · '+a.currency])],accounts.length===1?accounts[0].id:'')}
-    ${history?'':input('value','Outstanding principal after payment ('+a.currency+')','',amount+' min="0" max="'+Math.max(0,Number((a.value-.01).toFixed(2)))+'" aria-describedby="emiPrincipalHint"')+'<small>Enter the remaining principal from your bank statement, not the EMI amount. Interest and fees can make the principal reduction smaller than the payment.</small><small id="emiPrincipalHint" role="status"></small>'}
-    <small id="emiPreview" role="status"></small>
     <label class="warn check" id="emiDistinct" hidden><input type="checkbox" name="distinct" disabled> I checked the matching entries. This is a separate payment, not a duplicate.</label>
-    <small>The full bank EMI payment counts as a monthly expense. Link any already-imported payment instead of entering it twice.</small>
+    <small id="emiPreview" role="status"></small>
+    ${history?'':loanConfirmBalance(a)}
     ${btn(history?'Record / link expense':'Confirm EMI and expense')}${btn(history?'Cancel':'Not paid yet','close','secondary')}
   </form>`,async f=>{
     const form=$('#emiBooking'),el=form.elements
@@ -248,7 +249,9 @@ function emiForm(a,historyDue){
     if(!el.account.value)throw Error('Choose the paying account.')
     const data={transactionId:selected?.existing?selected.item.id:id(),account:el.account.value,date:el.date.value,amount:Number(el.amount.value),existing:!!selected?.existing,
       ...(selected&&!selected.existing?{reviewId:selected.item.id}:{}),...(f.distinct?{distinct:true}:{})}
-    await save({op:history?'emiExpense':'emi',id:a.id,due,payment:data,...(history?{}:{value:Number(f.value)})})
+    const manual=!history&&(mode==='manual'||el.emiOverride?.checked||emiOutstanding(a,data.amount)==null)
+    if(manual&&(!el.value||el.value.value.trim()===''))throw Error('Enter the outstanding balance from your loan statement.')
+    await save({op:history?'emiExpense':'emi',id:a.id,due,payment:data,...(manual?{value:Number(el.value.value)}:{})})
   })
   const form=$('#emiBooking'),el=form.elements
   el.booking.required=el.account.required=true
@@ -264,46 +267,67 @@ function emiForm(a,historyDue){
     }
     return null
   }
-  function refresh(selectionChanged=false){
-    let key=el.booking.value
-    let selected=choice(key)
-    if(selectionChanged&&selected){
-      el.date.value=selected.item.date;el.amount.value=selected.item.amount
-      if(selected.item.assetId)el.account.value=selected.item.assetId
+  function refresh({selectionChanged=false,rerank=false,initial=false,balanceOnly=false,typing=false}={}){
+    if(!balanceOnly){
+      let key=initial?defaults.booking:el.booking.value
+      if(rerank){const proposed=emiBookingDefaults(s.data,{...a,emi:{...a.emi,account:el.account.value||a.emi.account}},el.date.value,Number(el.amount.value),accounts)
+        key=typing&&proposed.booking!=='new'?'':proposed.booking
+      }
+      let selected=choice(key)
+      if((initial||rerank||selectionChanged)&&selected){
+        el.date.value=selected.item.date;el.amount.value=selected.item.amount
+        if(selected.item.assetId)el.account.value=selected.item.assetId
+      }
+      const matches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value),el.account.value)
+      const allMatches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value))
+      const label=t=>t.date+' · '+money(t.amount,a.currency)+' · '+t.title+' · '+accountName(t)
+      const possible=[['','Choose a matching entry'],...allMatches.transactions.filter(t=>emiEligible(t)&&compatible(t)).map(t=>['tx:'+t.id,'Link existing · '+label(t)]),
+        ...allMatches.reviews.filter(compatible).map(t=>['review:'+t.id,'Use pending alert · '+label(t)]),['new','Record a new debit']]
+      if(!possible.some(([v])=>v===key)){key='';selected=null}
+      el.booking.innerHTML=options(possible,key)
+      el.amount.disabled=el.date.disabled=!!selected
+      el.account.disabled=!!selected?.item.assetId
+      const count=matches.transactions.length+matches.reviews.length
+      const allCount=allMatches.transactions.length+allMatches.reviews.length
+      el.booking.parentElement.hidden=!allCount&&key==='new'
+      $('#emiMatches').hidden=!allCount
+      $('#emiMatches').textContent=allCount?allCount+' possible matching bank entr'+(allCount===1?'y':'ies')+' within 7 days. Reuse the correct one.':''
+      const duplicate=key==='new'&&count>0||selected&&!selected.existing&&matches.transactions.length>0||selected?.existing&&!selected.item.assetId&&matches.transactions.some(t=>t.id!==selected.item.id)
+      $('#emiDistinct').hidden=!duplicate
+      el.distinct.disabled=!duplicate;el.distinct.required=!!duplicate;el.distinct.checked=false
+      $('#emiPreview').textContent=selected?.existing?(selected.item.assetId?'Existing expense reused; no second debit.':'Existing expense linked to the selected account; its debit is applied once.'):
+        selected?'Pending bank alert will be recorded once.':key==='new'?'New expense and bank/cash debit will be recorded.':'Choose how to record this payment.'
     }
-    const matches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value),el.account.value)
-    const allMatches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value))
-    const label=t=>t.date+' · '+money(t.amount,a.currency)+' · '+t.title+' · '+accountName(t)
-    const possible=[['','Choose how to record the debit'],...allMatches.transactions.filter(t=>emiEligible(t)&&compatible(t)).map(t=>['tx:'+t.id,'Link existing · '+label(t)]),
-      ...allMatches.reviews.filter(compatible).map(t=>['review:'+t.id,'Use pending alert · '+label(t)]),['new','Record a new debit']]
-    if(!possible.some(([v])=>v===key)){key='';selected=null}
-    el.booking.innerHTML=options(possible,key)
-    el.amount.disabled=el.date.disabled=!!selected
-    el.account.disabled=!!selected?.item.assetId
-    const count=matches.transactions.length+matches.reviews.length
-    const allCount=allMatches.transactions.length+allMatches.reviews.length
-    $('#emiMatches').textContent=allCount?allCount+' possible matching bank entr'+(allCount===1?'y':'ies')+' within 7 days. Reuse the correct one; linked EMI entries cannot be reused.':'No matching payment or pending alert found. Check the amount and actual payment date.'
-    const duplicate=key==='new'&&count>0||selected&&!selected.existing&&matches.transactions.length>0||selected?.existing&&!selected.item.assetId&&matches.transactions.some(t=>t.id!==selected.item.id)
-    $('#emiDistinct').hidden=!duplicate
-    el.distinct.disabled=!duplicate;el.distinct.required=!!duplicate;el.distinct.checked=false
-    $('#emiPreview').textContent=selected?.existing?(selected.item.assetId?'Existing expense reused; no second debit.':'Existing expense linked to the selected account; its debit is applied once.'):
-      selected?'Pending bank alert will become the linked EMI expense.':key==='new'?'New expense and bank/cash debit will be recorded.':'Choose an entry to continue.'
     if(el.value){
+      const calculated=emiOutstanding(a,Number(el.amount.value))
+      const manual=mode==='manual'||calculated==null||!!el.emiOverride?.checked
+      if(el.emiOverride){
+        el.emiOverride.disabled=calculated==null
+        el.emiOverride.closest('label').hidden=calculated==null
+      }
+      const field=$('#emiValueField')
+      if(field)field.hidden=!manual
+      el.value.disabled=!manual;el.value.required=manual
+      const estimate=$('#emiBalancePreview')
+      if(estimate){
+        estimate.textContent=calculated==null?'Enter the balance from your bank statement.':a.currency+' '+money(calculated,a.currency)
+      }
       const entered=el.value.value
       const reduction=Math.round((a.value-Number(entered))*100)/100
-      // The amount debited and the principal reduction are distinct numbers.
-      // Never silently assume that all of the EMI repaid principal.
-      const valid=entered!==''&&Number.isFinite(reduction)&&reduction>0&&reduction<=Number(el.amount.value)
-      el.value.setCustomValidity(entered!==''&&!valid?'Enter a lower outstanding principal so that principal repaid does not exceed the amount paid.':'')
-      $('#emiPrincipalHint').textContent=entered===''?'Check your loan statement for this balance.':valid?
-        'Principal repaid: '+a.currency+' '+money(reduction,a.currency)+' · Other payment portion: '+a.currency+' '+money(Math.round((Number(el.amount.value)-reduction)*100)/100,a.currency):
-        'Check the outstanding balance: principal repaid cannot exceed the amount paid.'
+      const valid=entered!==''&&Number.isFinite(reduction)&&reduction>0&&Number(entered)>=0&&reduction<=Number(el.amount.value)
+      el.value.setCustomValidity(manual&&entered!==''&&!valid?'Enter a lower outstanding balance so that the reduction does not exceed the amount paid.':'')
+      $('#emiPrincipalHint').textContent=manual?(entered===''?'Use your bank statement for this balance.':valid?
+        (mode==='scheduled'?'Outstanding reduced by: ':'Principal repaid: ')+a.currency+' '+money(reduction,a.currency)+' · Other payment portion: '+a.currency+' '+money(Math.round((Number(el.amount.value)-reduction)*100)/100,a.currency):
+        'Check the outstanding balance: reduction cannot exceed the amount paid.'):(mode==='scheduled'?'Includes scheduled profit or interest; not the bank’s principal or early settlement amount.':'Estimated using the annual reducing-balance rate. Use the bank statement if different.')
     }
   }
-  el.booking.onchange=()=>refresh(true)
-  el.date.onchange=el.amount.oninput=el.account.onchange=()=>refresh()
-  if(el.value)el.value.oninput=()=>refresh()
-  refresh()
+  el.booking.onchange=()=>refresh({selectionChanged:true})
+  el.date.onchange=el.amount.onchange=()=>refresh({rerank:true})
+  el.amount.oninput=()=>refresh({rerank:true,typing:true})
+  el.account.onchange=()=>refresh()
+  if(el.value)el.value.oninput=()=>refresh({balanceOnly:true})
+  if(el.emiOverride)el.emiOverride.onchange=()=>refresh({balanceOnly:true})
+  refresh({initial:true})
 }
 function sipForm(a,j){
   if(!a?.sips?.[j]||!sipDue(a.sips[j]))throw Error('Refresh the SIP schedule.')
@@ -421,10 +445,11 @@ const typeOptions=(base,a)=>catalog(s.data,'assets').filter(r=>(!r.inactive||r.i
 const typeFields=kind=>kind.startsWith('custom:')?{kind:'Other',categoryId:kind.slice(7)}
   :kind==='Other'?{kind,categoryId:null}:{kind:kind==='SIP'?'Fund':kind}
 function assetForm(a){
-  modal(a?'Edit asset':'Add asset',`<form id="assetForm">
+  modal(a?.kind==='Loan'?'Edit loan':a?'Edit asset':'Add asset',`<form id="assetForm">
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
     <div class="pair">${select('kind','Type',typeOptions(kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k]),a),a?.categoryId?'custom:'+a.categoryId:isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
+    ${loanFields(s.data,a)}
     ${depositInputs('',a)}
     ${isDeposit(s.data,a)?`<div id="depositSaved">${depositDetails(s,a)}${a.depositDate&&a.interestRate!=null?'':'<small>Complete the missing details to save changes to this deposit.</small>'}</div>`:''}
     ${a?.sips?.length?'':fundInputs('',a?.fundType||'')}
@@ -436,12 +461,22 @@ function assetForm(a){
     ${(a?.sips||[]).map((p,j)=>p.status==='Active'?`<button type="button" class="secondary" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${p.due?'Edit':'Set'} SIP reminder · ${esc(a.currency)} ${money(p.amount,a.currency)}</button>`:'').join('')}
     ${a?.emi?emiHistory(s.data,a):''}
     <small id="assetHint"></small>
-    ${btn('Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
-    const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,depositDate,interestRate,...base}=f
+    ${btn(a?.kind==='Loan'?'Save loan':'Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
+    const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,depositDate,interestRate,emiEnabled,emiAmount,emiDue,emiLeft,emiAccount,emiBalanceMode,emiInterestRate,...base}=f
     const isSIP=f.kind==='SIP'
     const item={...base,...typeFields(f.kind),...fundPayload(f),...depositPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
+    if(f.kind==='Loan'&&a?.emi&&Number(f.value)===0){
+      item.emi={amount:a.emi.amount,due:null,left:0,account:s.data.assets.some(b=>b.id===a.emi.account&&['Bank','Cash'].includes(b.kind)&&b.currency===a.currency&&!b.inactive)?a.emi.account:null,balanceMode:emiBalanceMode(a),...(emiBalanceMode(a)==='principal'?{interestRate:a.emi.interestRate}:{})}
+    }else if(f.kind==='Loan'&&emiEnabled&&Number(f.value)>0){
+      item.emi={amount:Number(emiAmount),due:emiDue,left:Number(emiLeft),account:emiAccount||null,balanceMode:emiBalanceMode,
+        ...(emiBalanceMode==='principal'?{interestRate:emiInterestRate?.trim()?Number(emiInterestRate):null}:{})}
+    }
     await save({op:'asset',item})
   })
+  if(a?.emi){
+    const el=$('#assetForm').elements
+    for(const key of ['kind','currency'])for(const option of el[key].options)option.disabled=option.value!==el[key].value
+  }
   assetHint()
 }
 function assetHint(){
@@ -449,6 +484,29 @@ function assetHint(){
   if(!form)return
   const el=form.elements,kind=el.kind.value
   const isSIP=kind==='SIP'
+  const loan=kind==='Loan',loanBox=$('#loanFields'),settings=$('#emiSettings')
+  if(loanBox&&settings){
+    loanBox.hidden=!loan
+    el.emiEnabled.disabled=!loan
+    const enabled=loan&&(el.emiEnabled.type==='hidden'||el.emiEnabled.checked)&&Number(el.value.value)>0
+    settings.hidden=!enabled
+    for(const key of ['emiAmount','emiDue','emiLeft','emiAccount','emiBalanceMode','emiInterestRate']){
+      if(!el[key])continue
+      const active=enabled&&(key!=='emiInterestRate'||el.emiBalanceMode.value==='principal')
+      el[key].disabled=!active
+      el[key].required=active&&key!=='emiAccount'
+    }
+    const rate=$('#emiRateField')
+    if(rate)rate.hidden=!enabled||el.emiBalanceMode.value!=='principal'
+    const modeHint=$('#emiModeHint')
+    if(modeHint)modeHint.textContent=el.emiBalanceMode.value==='scheduled'?'Tracks total remaining installment payments, not principal or early settlement.':el.emiBalanceMode.value==='principal'?'Estimates principal using the annual reducing-balance rate.':'Use the bank statement when payment allocation is unknown.'
+    const account=el.emiAccount
+    if(account){
+      const preferred=account.value
+      const valid=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&b.currency===el.currency.value&&!b.inactive)
+      account.innerHTML=options([['','Choose when confirming'],...valid.map(b=>[b.id,b.name+' · '+b.currency])],valid.some(b=>b.id===preferred)?preferred:valid.length===1?valid[0].id:'')
+    }
+  }
   if(el.fundType){
     el.fundType.value=isSIP?'sip':'lumpSum'
     fundHint(form,'',isSIP||kind==='Fund')
@@ -464,12 +522,12 @@ function assetHint(){
   el.value.disabled=tracked
   el.value.parentElement.hidden=tracked
   const link=['Bank','Credit card','Cash'].includes(kind)
-  $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Amount owed':'Current value'
+  $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Outstanding amount':'Current value'
   el.debitLast4.parentElement.hidden=el.debitLast4.disabled=kind!=='Bank'
   el.last4.disabled=false
   el.last4.parentElement.hidden=el.last4.disabled
   el.value.min=link&&Number(el.value.defaultValue)<0?el.value.defaultValue:'0'
-  $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':tracked?'The fund value is calculated automatically using the selected scheme NAV.':'Enter a positive amount. You can edit the value as it changes.'
+  $('#assetHint').textContent=link?'Enter the balance before linked transactions. Income and expenses will update it automatically.':tracked?'The fund value is calculated automatically using the selected scheme NAV.':loan?'Use your latest outstanding balance. Confirming an EMI updates it and the next payment automatically.':'Enter a positive amount. You can edit the value as it changes.'
 }
 // An imported or older entry can carry a category outside the list. Offer it so
 // that editing the entry never changes the category by accident.
@@ -918,6 +976,7 @@ document.addEventListener('input',e=>{
   }
   if(el.name==='number'&&el.form?.elements.last4&&/\d{4}$/.test(el.value))el.form.elements.last4.value=el.value.slice(-4)
   if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
+  if(el.form?.id==='assetForm'&&el.name==='value')assetHint()
   if(el.form?.id==='entryForm'&&!['confirm','distinctEmi'].includes(el.name)){
     $('#confirm').replaceChildren();$('#confirm').hidden=true
   }
@@ -927,7 +986,7 @@ document.addEventListener('change',e=>{
   if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
   if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
   if(el.id==='filter'){s.category='';s.filter=el.value;draw()}
-  if(el.form?.id==='assetForm'&&['kind','fundType','currency'].includes(el.name)){
+  if(el.form?.id==='assetForm'&&['kind','fundType','currency','emiEnabled','emiBalanceMode'].includes(el.name)){
     if(el.name==='kind'&&el.value==='SIP'&&!el.form.elements.schemeCode.value)el.form.elements.currency.value='INR'
     assetHint()
   }

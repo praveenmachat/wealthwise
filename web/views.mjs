@@ -2,7 +2,7 @@ import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
 import {shortcutAction} from './launch.mjs'
-import {investmentTotals,masterName,installment,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -167,10 +167,74 @@ export function rows(s,items,asset=false){
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
       <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
-      <strong class="${!asset&&incoming?'green':''}">${asset||cashFlowType(it)==='writeOff'?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${target==='entry'?'<span class="editLabel">Edit</span>':linked?'':i('right',15)}
+      <strong class="${!asset&&incoming?'green':''}">${asset||cashFlowType(it)==='writeOff'?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${target==='entry'?'<span class="editLabel">Edit</span>':asset&&it.kind==='Loan'&&!it.agreement?'<span class="editLabel">Edit loan</span>':linked?'':i('right',15)}
     </button>`
     return linked?`<div class="linkedEntry">${row}${editPosting(it)}</div>`:row
   }).join('')
+}
+// Bank/cash defaults are only suggestions; active same-currency accounts and
+// matching entries are revalidated when the user confirms the payment.
+export function emiBookingDefaults(data,a,date,amount,accounts){
+  const active=(accounts||data.assets).filter(b=>['Bank','Cash'].includes(b.kind)&&!b.inactive&&b.currency===a.currency)
+  const known=id=>!!id&&active.some(b=>b.id===id)
+  let account=known(a.emi?.account)?a.emi.account:[...(a.emi?.history||[])]
+    .sort((x,y)=>String(y.date||y.due||'').localeCompare(String(x.date||x.due||'')))
+    .find(h=>known(h.account))?.account||''
+  if(!account&&active.length===1)account=active[0].id
+  const {transactions,reviews}=emiCandidates(data,a,date,amount)
+  const matches=[...transactions.map(t=>({t,key:'tx:'+t.id})),...reviews.map(t=>({t,key:'review:'+t.id}))]
+  if(!matches.length)return {account,booking:'new'}
+  const compatible=matches.filter(({t})=>(!t.assetId||known(t.assetId))&&(!account||!t.assetId||t.assetId===account))
+  // Do not guess when more than one entry may be the debit, when there is no
+  // same-day match, or when a nearby entry is a previously confirmed EMI.
+  if(compatible.length===1){
+    const {t,key}=compatible[0]
+    if(emiEligible(t)&&t.date===date)return {account:t.assetId||account,booking:key}
+  }
+  return {account,booking:''}
+}
+
+// Editable recurring EMI settings, separate from lending/borrowing agreements.
+export function loanFields(data,a){
+  const plan=a?.emi
+  const mode=plan?emiBalanceMode(a):'manual'
+  const active=data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&!b.inactive&&b.currency===a?.currency)
+  const account=active.some(b=>b.id===plan?.account)?plan.account:[...(plan?.history||[])].reverse().find(h=>active.some(b=>b.id===h.account))?.account||''
+  const field=(key,label,value,attrs)=>`<label>${label}<input name="${key}" value="${esc(value)}" ${attrs}></label>`
+  return `<section id="loanFields" class="stack loanSettings" hidden aria-label="Loan repayment settings">
+    ${a?.value>0&&plan?.due&&plan.due<=today()?`<button type="button" class="secondary" data-act="emi" data-id="${esc(a.id)}">Confirm EMI payment</button>`:''}
+    ${plan?'<input type="hidden" name="emiEnabled" value="on">':'<label class="check"><input type="checkbox" name="emiEnabled"> Track monthly EMI</label>'}
+    <div id="emiSettings" class="stack" ${plan?'':'hidden'}>
+      <h3>EMI settings</h3>
+      <div class="pair">${field('emiAmount','Monthly EMI',plan?.amount??'','type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00"')}
+      ${field('emiLeft','Remaining installments',plan?.left??'','type="number" inputmode="numeric" step="1" min="1" max="1200" placeholder="0"')}</div>
+      ${field('emiDue','Next EMI date',plan?.due??'','type="date" min="1900-01-01"')}
+      <label>Paying account<select name="emiAccount">${options([['','Choose when confirming'],...active.map(b=>[b.id,b.name+' · '+b.currency])],account)}</select></label>
+      <label>Balance calculation<select name="emiBalanceMode">${options([
+        ['scheduled','Remaining scheduled payments'],
+        ['principal','Principal with reducing-balance rate'],
+        ['manual','Verified statement balance']
+      ],mode)}</select></label>
+      <small id="emiModeHint" role="status">${mode==='scheduled'?'Tracks the total remaining instalment payments, not the bank’s principal or early settlement amount.':mode==='principal'?'Estimated principal balance using your annual reducing-balance rate.':'Use the bank statement balance when payment allocation is not known.'}</small>
+      <div id="emiRateField" ${mode==='principal'?'':'hidden'}>
+        ${field('emiInterestRate','Annual interest / profit rate (%)',plan?.interestRate??'','type="number" step="0.0001" inputmode="decimal" min="0" max="100" placeholder="e.g. 5.5"')}
+      </div>
+    </div>
+  </section>`
+}
+
+export function loanConfirmBalance(a){
+  const mode=emiBalanceMode(a),manual=mode==='manual'
+  const estimate=emiOutstanding(a,installment(a))
+  const heading=mode==='scheduled'?'Estimated remaining payments after EMI':'Estimated outstanding principal after EMI'
+  return `<div class="stack emiBalance">
+    ${manual?'':`<div class="emiBalanceCard"><small>${heading}</small><strong id="emiBalancePreview" role="status">${estimate==null?'Not available':esc(a.currency)+' '+money(estimate,a.currency)}</strong></div>
+    <label class="check"><input type="checkbox" name="emiOverride"> Use statement balance instead</label>`}
+    <label id="emiValueField" ${manual?'':'hidden'}>${mode==='scheduled'?'Remaining scheduled payments from statement':'Outstanding principal from statement'} (${esc(a.currency)})
+      <input name="value" type="number" inputmode="decimal" step="0.01" min="0" max="${Math.max(0,Number((a.value-.01).toFixed(2)))}" placeholder="0.00" ${manual?'required':'disabled'} aria-describedby="emiPrincipalHint">
+    </label>
+    <small id="emiPrincipalHint" role="status">${manual?'Enter the statement balance, or edit loan settings to enable automatic calculation.':mode==='scheduled'?'This tracks payments remaining, including any scheduled profit or interest.':'This is an estimate; use the statement balance if different.'}</small>
+  </div>`
 }
 // Scheduled loan confirmations and their ledger postings have a shared history.
 export function emiHistory(data,a){

@@ -6,7 +6,7 @@ import {apply,emptyState,currencies,balance} from '../web/ledger.mjs'
 
 // Exercise the actual delegated frontend handlers on a synthetic DOM and
 // ledger. No external APIs, account data or browser automation are required.
-test('dialog focus, verified EMI principal, and the Gmail queue work with synthetic records', async t=>{
+test('dialog focus, safe manual and one-tap automatic EMI confirmation, and the Gmail queue work with synthetic records', async t=>{
   const {window,document}=parseHTML(await readFile(new URL('../web/index.html',import.meta.url),'utf8'))
   const restore=[]
   const expose=(key,value)=>{
@@ -44,9 +44,12 @@ test('dialog focus, verified EMI principal, and the Gmail queue work with synthe
   const id=()=>crypto.randomUUID()
   const bank={id:id(),kind:'Bank',currency:'AED',name:'Test checking',value:1000}
   const loan={id:id(),kind:'Loan',currency:'AED',name:'Test loan',value:300.22,emi:{day:29,left:3,due:'2025-01-29',amount:100}}
+  const scheduled={id:id(),kind:'Loan',currency:'AED',name:'Fixed schedule',value:450,emi:{day:29,left:3,due:'2025-01-29',amount:150,balanceMode:'scheduled',account:bank.id}}
+  const importedLoan={id:id(),kind:'Loan',currency:'AED',name:'Imported loan',value:150,emi:{day:29,left:3,due:'2025-01-29',amount:50,balanceMode:'scheduled',account:bank.id}}
+  const imported={id:id(),type:'expense',title:'Imported debit',category:'Bills',currency:'AED',amount:50,date:'2025-01-29',assetId:bank.id,source:'sms'}
   const alert=(title)=>({id:id(),title,type:'expense',category:'Bills',amount:20,date:'2025-01-30',currency:'AED',source:'gmail'})
   const reviews=[alert('First alert'),alert('Second alert')]
-  let data={...emptyState(),assets:[loan,bank],reviews},revision=1
+  let data={...emptyState(),assets:[loan,scheduled,importedLoan,bank],transactions:[imported],reviews},revision=1
   const accountId=id()
   // Suppress long-lived timers and browser globals for this isolated test file.
   const timers=[]
@@ -101,7 +104,7 @@ test('dialog focus, verified EMI principal, and the Gmail queue work with synthe
   assert.equal($('#currency').value,'INR')
 
   await click('nav [data-tab="assets"]')
-  await click('[data-act="emi"]')
+  await click('[data-act="emi"][data-id="'+loan.id+'"]')
   assert.equal($('#heading').textContent,'Confirm EMI payment')
   const form=$('#emiBooking'),fields=form.elements
   assert.equal(fields.amount.value,'100')
@@ -119,12 +122,46 @@ test('dialog focus, verified EMI principal, and the Gmail queue work with synthe
   form.dispatchEvent(event)
   await tick();await tick()
   assert.equal(sheet.open,false,$('#error')?.textContent)
-  assert.equal(data.transactions.length,1)
-  assert.equal(data.transactions[0].amount,100)
+  assert.equal(data.transactions.length,2)
+  assert.equal(data.transactions.find(t=>t.emiLoanId===loan.id).amount,100)
   assert.equal(data.assets.find(a=>a.id===loan.id).value,225.22)
-  assert.equal(balance(data,bank),900)
+  assert.equal(balance(data,bank),850)
   assert.equal($('main h1').textContent,'Income & expenses')
   assert.equal($('#filter').value,'expense')
+
+  // A fixed schedule requires no re-entry of the amount, bank account,
+  // booking option or balance when the debit does not already exist.
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="emi"][data-id="'+scheduled.id+'"]')
+  let quick=$('#emiBooking')
+  assert.equal(quick.elements.amount.value,'150')
+  assert.equal(quick.elements.account.value,bank.id)
+  assert.equal(quick.elements.booking.value,'new')
+  let oneTap=new window.Event('submit',{bubbles:true,cancelable:true})
+  oneTap.submitter=quick.querySelector('button[type="submit"]')
+  quick.dispatchEvent(oneTap)
+  await tick();await tick()
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  assert.equal(data.transactions.length,3)
+  assert.equal(data.assets.find(a=>a.id===scheduled.id).value,300)
+  assert.equal(balance(data,bank),700)
+
+  // An exact single imported debit is reused as the default instead of
+  // creating a new expense. Confirming still requires a deliberate submit.
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="emi"][data-id="'+importedLoan.id+'"]')
+  quick=$('#emiBooking')
+  assert.equal(quick.elements.account.value,bank.id)
+  assert.equal(quick.elements.booking.value,'tx:'+imported.id)
+  oneTap=new window.Event('submit',{bubbles:true,cancelable:true})
+  oneTap.submitter=quick.querySelector('button[type="submit"]')
+  quick.dispatchEvent(oneTap)
+  await tick();await tick()
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  assert.equal(data.transactions.length,3)
+  assert.equal(data.transactions.find(t=>t.id===imported.id).emiLoanId,importedLoan.id)
+  assert.equal(data.assets.find(a=>a.id===importedLoan.id).value,100)
+  assert.equal(balance(data,bank),700)
 
   await click('[data-act="reviews"]')
   assert.match($('#inside').textContent,/2 pending alerts/)

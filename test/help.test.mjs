@@ -27,7 +27,8 @@ test('mobile quick-entry guide describes shortcuts and confirmation',()=>{
 })
 test('help explains the safer EMI entry and global balance privacy control',()=>{
   const emi=searchGuide('Record a loan or confirm an EMI')[0]
-  assert.match(emi.steps.join(' '),/Outstanding principal after payment.*starts blank/)
+  assert.match(emi.steps.join(' '),/estimated outstanding balance/i)
+  assert.match(emi.steps.join(' '),/bank statement/i)
   assert.match(emi.steps.join(' '),/missing EMI expense reminder/)
   const mask=searchGuide('Hide or show balances')[0]
   assert.match(mask.steps.join(' '),/top bar of Dashboard, Assets or Income & expenses/)

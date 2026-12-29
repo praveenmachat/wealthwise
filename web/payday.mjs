@@ -1,4 +1,4 @@
-import {balance,monthlyDate,cashFlowType} from './ledger.mjs'
+import {balance,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment} from './ledger.mjs'
 
 export function nextSip(p,date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())){
   if(p.status!=='Active')return null
@@ -45,8 +45,25 @@ function scheduledPayments(data,today,through,emit,notes,splitDates=false){
       const e=a.emi
       if(e?.due){
         const left=Math.max(1,e.left||1),remaining=cents(a.value),regular=cents(e.amount)
-        const count=Math.min(left,occurrences(e.due,through,e.day),Math.ceil(remaining/regular))
-        monthly('EMIs',a,e.due,e.day,count,n=>n===left?remaining:Math.min(remaining,n*regular))
+        const dueCount=Math.min(left,occurrences(e.due,through,e.day))
+        if(emiBalanceMode(a)==='principal'){
+          // Principal is not a cap on the cash payment; estimate reducing-
+          // balance interest along with scheduled payments until payoff.
+          const cumulative=[0]
+          let value=a.value
+          for(let j=0;j<dueCount&&value>0;j++){
+            const projected={...a,value,emi:{...e,left:left-j}}
+            const amount=installment(projected)
+            cumulative.push(cumulative.at(-1)+cents(amount))
+            // If the payment only covers interest, reserve its cash amount
+            // anyway; loan confirmation will need the verified statement.
+            value=emiOutstanding(projected,amount)??value
+          }
+          monthly('EMIs',a,e.due,e.day,cumulative.length-1,n=>cumulative[n])
+        }else{
+          const count=Math.min(dueCount,Math.ceil(remaining/regular))
+          monthly('EMIs',a,e.due,e.day,count,n=>n===left?remaining:Math.min(remaining,n*regular))
+        }
       }else if(a.agreement?.due&&a.agreement.due<=through){
         emit('Borrowed',a,a.agreement.due,cents(a.value))
       }else if(!a.agreement&&!e)notes?.add('Add payments for loans without schedules under Other commitments.')

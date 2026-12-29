@@ -212,3 +212,19 @@ test('Payday includes principal in current liquid funds but excludes it and writ
  assert.equal(b.spent,10)
  assert.equal(b.daily,104.5)
 })
+
+test('principal-based loan projections reserve EMI cash including estimated monthly interest and the final payoff',()=>{
+  const one=asset('Loan',100,{emi:{day:10,due:'2028-01-10',left:1,amount:100,balanceMode:'principal',interestRate:12}})
+  const two=asset('Loan',1000,{emi:{day:20,due:'2028-01-20',left:2,amount:505,balanceMode:'principal',interestRate:12}})
+  const d=workspace('2028-03-01',[asset('Bank',2000),one,two])
+  const original=structuredClone(d)
+  const upcoming=upcomingPayments(d,'AED','2028-02-01')
+  assert.deepEqual(upcoming.rows.map(r=>[r.due,r.amount]),[
+    ['2028-01-10',101],['2028-01-20',505],['2028-02-20',510.05]
+  ])
+  assert.equal(upcoming.total,1116.05)
+  const budget=projectPayday(d,'AED','2028-02-01')
+  assert.equal(budget.reserved,1116.05)
+  assert.equal(budget.remaining,883.95)
+  assert.deepEqual(d,original)
+})

@@ -245,8 +245,73 @@ function saveTransactionCategory(data, item) {
   return {...data, transactionCategories:[...categories,{id,name,type:item.type}]}
 }
 
+// An EMI balance can represent the unpaid contracted repayments (including
+// profit), or a reducing principal balance. Old schedules only get an
+// automatic estimate when the outstanding agrees with the repayment total
+// within per-instalment rounding; other balances require a statement.
+export function emiBalanceMode(loan) {
+  const plan=loan?.emi
+  if(!plan)return 'manual'
+  if(['scheduled','principal','manual'].includes(plan.balanceMode))return plan.balanceMode
+  const amount=Math.round(plan.amount*100),balance=Math.round(loan.value*100)
+  if(Number.isSafeInteger(amount)&&amount>0&&Number.isSafeInteger(balance)&&balance>0&&
+      Number.isInteger(plan.left)&&plan.left>0&&Number.isSafeInteger(amount*plan.left)&&
+      Math.abs(balance-amount*plan.left)<=plan.left)return 'scheduled'
+  return 'manual'
+}
+
+function emiInterestCents(loan){
+  const rate=loan?.emi?.interestRate
+  if(!Number.isFinite(rate)||rate<0||rate>100)return null
+  return Math.round(Math.round(loan.value*100)*rate/1200)
+}
+
+// null means the estimate cannot be made safely; require a statement balance.
+// Estimated interest is one month of reducing-balance interest/profit, not a
+// flat-rate profit calculation or a bank statement reconciliation.
+export function emiOutstanding(loan,paid){
+  const mode=emiBalanceMode(loan)
+  if(mode==='manual'||!Number.isFinite(paid)||paid<=0||Math.round(paid*100)/100!==paid||
+      !Number.isFinite(loan?.value)||loan.value<=0||Math.round(loan.value*100)/100!==loan.value)return null
+  const interest=mode==='principal'?emiInterestCents(loan):0
+  if(interest===null)return null
+  const reduction=Math.round(paid*100)-interest
+  const before=Math.round(loan.value*100)
+  if(!Number.isSafeInteger(reduction)||!Number.isSafeInteger(before)||reduction<=0)return null
+  return Math.max(0,before-reduction)/100
+}
+
+function emiSettings(data, input, prior, kind, code, value){
+  fields(input,['amount','due','left','day','account','balanceMode','interestRate'])
+  check(kind==='Loan','EMI settings are available for loans only.')
+  check(cents(input.amount)>0,'Enter an EMI amount greater than zero.')
+  const closed=value===0
+  check(Number.isInteger(input.left)&&input.left>=(closed?0:1)&&input.left<=(closed?0:1200),
+    closed?'A fully repaid loan must have zero remaining instalments.':'Enter 1 to 1200 remaining instalments.')
+  check(closed?input.due===null:validDate(input.due),'Select a valid next EMI date.')
+  check(closed||!(prior?.history||[]).some(h=>h.due>=input.due),'Choose a date after the last confirmed EMI instalment.')
+  const originalDay=prior?.day
+  const day=input.day??(closed?originalDay??1:originalDay&&monthlyDate(input.due,originalDay,0)===input.due?originalDay:Number(input.due.slice(-2)))
+  check(Number.isInteger(day)&&day>=1&&day<=31&&(closed||monthlyDate(input.due,day,0)===input.due),'The due date must match the monthly instalment day.')
+  const account=input.account===undefined?prior?.account:input.account
+  if(account){
+    const accountId=uuid(account)
+    check(data.assets.some(a=>a.id===accountId&&['Bank','Cash'].includes(a.kind)&&a.currency===code&&!a.inactive),
+      'Select an active bank or cash account in the loan currency.')
+  }else check(account==null||account==='','Select a valid paying account.')
+  const balanceMode=input.balanceMode===undefined?
+    emiBalanceMode({value,emi:{amount:input.amount,left:input.left,balanceMode:prior?.balanceMode}}):input.balanceMode
+  check(['scheduled','principal','manual'].includes(balanceMode),'Choose a valid loan balance method.')
+  const interestRate=input.interestRate===undefined?prior?.interestRate:input.interestRate
+  if(balanceMode==='principal')check(Number.isFinite(interestRate)&&interestRate>=0&&interestRate<=100&&
+    Math.round(interestRate*10000)/10000===interestRate,'Enter a valid annual reducing-balance interest/profit rate (0–100%).')
+  const {account:oldAccount,balanceMode:oldMode,interestRate:oldRate,...existing}=prior||{}
+  return {...existing,amount:input.amount,due:input.due,left:input.left,day,balanceMode,
+    ...(account?{account:account.toLowerCase()}:{}),...(balanceMode==='principal'?{interestRate}:{})}
+}
+
 function assetRecord(data, input, details=false) {
-  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId','depositDate','interestRate'])
+  fields(input, ['id', 'name', 'kind', 'currency', 'value', 'last4', 'debitLast4','remarks','fundType','sipPlan','navHolding','categoryId','depositDate','interestRate','emi'])
   const id = uuid(input.id), code = currency(input.currency), kind = input.kind
   check(kinds.includes(kind), 'Select an asset type.')
   check(cents(input.value) >= 0 || (accounts.includes(kind) && data.assets.some(a=>a.id===id && a.value===input.value)), 'Enter a nonnegative value. Enter debts as positive amounts owed.')
@@ -267,6 +332,7 @@ function assetRecord(data, input, details=false) {
       'Unlink transactions and review pending alerts before changing this account type or currency.')
   }
   if(old?.emi)check(kind===old.kind&&code===old.currency,'Keep the scheduled loan type and currency.')
+  const emi=input.emi===undefined?old?.emi:emiSettings(data,input.emi,old?.emi,kind,code,input.value)
   if(old?.sips)check(kind===old.kind&&code===old.currency,'Keep the scheduled fund type and currency.')
   let fundType=kind==='Fund'?old?.fundType:undefined,sips=old?.sips
   if(input.fundType!==undefined){
@@ -292,7 +358,7 @@ function assetRecord(data, input, details=false) {
   if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'Keep the tracked SIP fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
   if(!details&&old?.info?.number)check(old.info.number.endsWith(last4),'Update account number in Master Data first.')
-  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(old?.emi?{emi:old.emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(emi?{emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -341,6 +407,12 @@ function remove(records, id) {
 }
 
 export function installment(a){
+  if(emiBalanceMode(a)==='principal'){
+    const interest=emiInterestCents(a)
+    if(interest===null)return a.emi.amount
+    const payoff=(Math.round(a.value*100)+interest)/100
+    return a.emi.left===1?payoff:Math.min(payoff,a.emi.amount)
+  }
   return a.emi.left===1?a.value:Math.min(a.value,a.emi.amount)
 }
 // EMI principal and its cash debit belong to a single confirmation. An existing
@@ -421,15 +493,19 @@ function confirmEmi(data,action) {
     return {...data,transactions:payment.transactions,reviews:payment.reviews,
       assets:data.assets.map(a=>a===loan?{...a,emi}:a)}
   }
-  check(plan.due===action.due&&loan.value>0,'This instalment is not due or was already confirmed.')
-  const left=cents(action.value),before=cents(value)
+  check(plan.due===action.due&&loan.value>0&&!(plan.history||[]).some(h=>h.due===action.due),'This instalment is not due or was already confirmed.')
+  const automatic=action.value===undefined
+  const after=automatic?emiOutstanding(loan,action.payment?.amount):action.value
+  check(after!==null,'Enter the outstanding balance from your loan statement or set up automatic balance calculation in Edit loan.')
+  const left=cents(after),before=cents(value)
   check(left>=0&&left<before,'Check the outstanding balance after payment.')
   const payment=emiPayment(data,loan,plan.due,action.payment,before-left)
   const next=monthlyDate(plan.due,plan.day)
-  emi={...plan,due:left?next:null,left:left?Math.max(1,plan.left-1):0,
-    history:[...(plan.history||[]),{due:plan.due,confirmed:today,before:value,after:action.value,...payment.link}]}
+  emi={...plan,due:left?next:null,left:left?Math.max(1,plan.left-1):0,account:payment.link.account,
+    ...(automatic?{balanceMode:emiBalanceMode(loan)}:{}),
+    history:[...(plan.history||[]),{due:plan.due,confirmed:today,before:value,after,...payment.link}]}
   return {...data,transactions:payment.transactions,reviews:payment.reviews,
-    assets:data.assets.map(a=>a===loan?{...a,value:action.value,emi}:a)}
+    assets:data.assets.map(a=>a===loan?{...a,value:after,emi}:a)}
 }
 
 export function apply(data, action) {

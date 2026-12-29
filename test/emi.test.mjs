@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {apply,installment,emptyState,balance,totals,emiEligible,emiCandidates,emiDuplicateMatches,warningsFor} from '../web/ledger.mjs'
-import {screen} from '../web/views.mjs'
+import {apply,installment,emptyState,balance,totals,emiEligible,emiCandidates,emiDuplicateMatches,warningsFor,emiBalanceMode,emiOutstanding} from '../web/ledger.mjs'
+import {screen,emiBookingDefaults,loanFields,loanConfirmBalance} from '../web/views.mjs'
 
 const uid=()=>crypto.randomUUID()
 const fixture=()=>{
@@ -257,4 +257,181 @@ test('linked EMI payments cannot be reused, edited, removed, or reclassified, an
  assert.throws(()=>apply(state,{op:'invest',id:item.id,existing:true,type:'investment',holding:fund.id,account:bank.id,
   date:item.date,amount:item.amount,value:200}),/existing payment/)
  assert.throws(()=>apply(state,{...confirmation(pay(loan.emi.due,{transactionId:item.id,existing:true})),id:other.id}),/unlinked expense/)
+})
+
+test('legacy fixed-installment totals infer scheduled repayment and automatically calculate the remaining amount',()=>{
+ const {loan,bank,d,pay}=fixture()
+ // A few cents of difference from 34 x the EMI is consistent with rounding
+ // on a fixed remaining-payment schedule, rather than an amortized principal.
+ const car={...loan,value:66428.90,emi:{day:29,left:34,due:'2025-01-29',amount:1953.80}}
+ const state={...d,assets:[car,bank]}
+ assert.equal(emiBalanceMode(car),'scheduled')
+ assert.equal(emiOutstanding(car,1953.8),64475.10)
+ const payment=pay(car.emi.due,{amount:1953.8})
+ const action={op:'emi',id:car.id,due:car.emi.due,payment}
+ const saved=apply(state,action),updated=getLoan(saved,car.id)
+ assert.equal(updated.value,64475.10)
+ assert.equal(updated.emi.left,33)
+ assert.equal(updated.emi.due,'2025-02-28')
+ assert.equal(updated.emi.account,bank.id)
+ assert.equal(updated.emi.history[0].after,updated.value)
+ assert.equal(saved.transactions.length,1)
+ assert.equal(balance(saved,bank),-953.80)
+ assert.throws(()=>apply(saved,action),{status:400})
+ assert.equal(car.value,66428.90)
+})
+
+test('principal-based automatic calculation accounts for interest/profit and accepts an explicit statement balance instead',()=>{
+ const {loan,bank,d,pay}=fixture()
+ const principal={...loan,value:5000,emi:{day:29,left:12,due:'2025-01-29',amount:500,balanceMode:'principal',interestRate:12}}
+ const state={...d,assets:[principal,bank]}
+ assert.equal(emiBalanceMode(principal),'principal')
+ assert.equal(emiOutstanding(principal,500),4550)
+ const payment=pay(principal.emi.due,{amount:500})
+ const action={op:'emi',id:principal.id,due:principal.emi.due,payment}
+ const saved=apply(state,action)
+ assert.equal(getLoan(saved,principal.id).value,4550)
+ assert.equal(balance(saved,bank),500)
+ assert.equal(totals(saved,'AED','2025-01').expense,500)
+ assert.equal(getLoan(saved,principal.id).emi.history.at(-1).before,5000)
+ assert.equal(getLoan(saved,principal.id).emi.history.at(-1).after,4550)
+ const statement=apply(state,{...action,value:4570})
+ assert.equal(getLoan(statement,principal.id).value,4570)
+ assert.equal(balance(statement,bank),500)
+ assert.throws(()=>apply(state,{...action,value:4499}),/principal reduction/i)
+ assert.throws(()=>apply(state,{...action,payment:{...payment,amount:40}}),{status:400})
+})
+
+test('a legacy unknown balance or explicit manual plan still requires a bank statement balance',()=>{
+ const {loan,d,pay}=fixture()
+ const action={op:'emi',id:loan.id,due:loan.emi.due,payment:pay()}
+ assert.equal(emiBalanceMode(loan),'manual')
+ assert.equal(emiOutstanding(loan,100),null)
+ assert.throws(()=>apply(d,action),{status:400})
+ const manual={...loan,value:300,emi:{...loan.emi,balanceMode:'manual'}}
+ const state={...d,assets:d.assets.map(a=>a.id===loan.id?manual:a)}
+ assert.equal(emiBalanceMode(manual),'manual')
+ assert.equal(emiOutstanding(manual,100),null)
+ assert.throws(()=>apply(state,action),{status:400})
+ assert.equal(getLoan(apply(state,{...action,value:230}),loan.id).value,230)
+})
+
+test('loan EMI settings can be added and edited without discarding a linked payment or its history',()=>{
+ const {loan,bank,cash,d}=fixture()
+ const details={id:loan.id,kind:'Loan',name:'Loan renamed',value:300,currency:'AED'}
+ const plan={amount:100,due:'2025-01-29',left:3,day:29,account:bank.id,balanceMode:'scheduled'}
+ const base={...d,assets:[{...details},bank,cash]}
+ const added=apply(base,{op:'asset',item:{...details,emi:plan}})
+ assert.equal(getLoan(added,loan.id).emi.amount,100)
+ assert.equal(getLoan(added,loan.id).emi.account,bank.id)
+ const paid=apply(added,{op:'emi',id:loan.id,due:plan.due,
+  payment:{transactionId:uid(),account:bank.id,date:plan.due,amount:100,existing:false}})
+ const savedPlan=getLoan(paid,loan.id).emi
+ const edited=apply(paid,{op:'asset',item:{...details,value:200,emi:{...plan,amount:110,due:'2025-02-28',day:29,left:2,account:cash.id,balanceMode:'principal',interestRate:5}}})
+ const updated=getLoan(edited,loan.id)
+ assert.equal(updated.name,details.name)
+ assert.equal(updated.emi.amount,110)
+ assert.equal(updated.emi.day,29)
+ assert.equal(updated.emi.left,2)
+ assert.equal(updated.emi.account,cash.id)
+ assert.equal(updated.emi.interestRate,5)
+ assert.equal(emiBalanceMode(updated),'principal')
+ assert.deepEqual(updated.emi.history,savedPlan.history)
+ assert.deepEqual(edited.transactions,paid.transactions)
+ assert.equal(balance(edited,bank),900)
+ const editNameOnly=apply(edited,{op:'asset',item:{...details,value:200,name:'Further edit'}})
+ assert.deepEqual(getLoan(editNameOnly,loan.id).emi,updated.emi)
+ const backdate={...details,value:200,emi:{...plan,due:'2025-01-29',left:2}}
+ assert.throws(()=>apply(paid,{op:'asset',item:backdate}),{status:400})
+})
+
+test('loan EMI settings reject invalid amounts, dates, count, balance modes, rates and incompatible default accounts',()=>{
+ const {loan,bank,cash,d}=fixture()
+ const details={id:loan.id,kind:'Loan',name:loan.name,value:300,currency:'AED'}
+ const plan={amount:100,day:29,due:'2025-01-29',left:3,account:bank.id,balanceMode:'scheduled'}
+ const foreign={...cash,id:uid(),currency:'INR'}
+ const inactive={...cash,id:uid(),inactive:true}
+ const card={...cash,id:uid(),kind:'Credit card'}
+ const base={...d,assets:[...d.assets,foreign,inactive,card]}
+ const invalid=[
+  {amount:0},{amount:100.001},{due:'2025-02-30'},{left:-1},{left:1.5},
+  {day:0},{day:32},{balanceMode:'invalid'},{balanceMode:'principal',interestRate:-1},
+  {balanceMode:'principal',interestRate:undefined},
+  {account:foreign.id},{account:inactive.id},{account:card.id},{account:uid()}
+ ]
+ const unchanged=structuredClone(base)
+ for(const bad of invalid)assert.throws(()=>apply(base,{op:'asset',item:{...details,emi:{...plan,...bad}}}),{status:400},JSON.stringify(bad))
+ assert.deepEqual(base,unchanged)
+})
+
+test('automatic balance confirmation still blocks duplicate debits and can reuse an imported payment safely',()=>{
+ const {loan,bank,d,pay,tx}=fixture()
+ const scheduled={...loan,value:300,emi:{...loan.emi,balanceMode:'scheduled',account:bank.id}}
+ const state={...d,assets:d.assets.map(a=>a.id===loan.id?scheduled:a)}
+ const debit=tx()
+ const posted=apply(state,{op:'transaction',item:debit})
+ const action={op:'emi',id:loan.id,due:loan.emi.due,payment:pay()}
+ assert.throws(()=>apply(posted,action),/matching debit or alert/)
+ const linked=apply(posted,{...action,payment:{...action.payment,existing:true,transactionId:debit.id}})
+ assert.equal(getLoan(linked,loan.id).value,200)
+ assert.equal(balance(linked,bank),900)
+ assert.equal(linked.transactions.length,1)
+ assert.equal(linked.transactions[0].emiLoanId,loan.id)
+ assert.throws(()=>apply(linked,{...action,payment:{...action.payment,existing:true,transactionId:debit.id}}),{status:400})
+ const review=tx({source:'gmail',title:'Loan EMI'})
+ const pending={...state,reviews:[review]}
+ assert.throws(()=>apply(pending,action),/matching debit or alert/)
+ const consumed=apply(pending,{...action,payment:{...action.payment,reviewId:review.id}})
+ assert.equal(getLoan(consumed,loan.id).value,200)
+ assert.equal(balance(consumed,bank),900)
+ assert.equal(consumed.reviews.length,0)
+ assert.equal(consumed.transactions.length,1)
+ assert.equal(consumed.transactions[0].source,'gmail')
+})
+
+test('EMI booking defaults use a saved/previous active account and reuse only a unique exact candidate',()=>{
+ const {loan,bank,cash,d,tx}=fixture()
+ const date=loan.emi.due,amount=loan.emi.amount
+ const saved={...loan,emi:{...loan.emi,account:bank.id}}
+ const defaultFor=(state,a=saved)=>emiBookingDefaults(state,a,date,amount)
+ assert.deepEqual(defaultFor(d),{account:bank.id,booking:'new'})
+ assert.deepEqual(defaultFor(d,loan),{account:'',booking:'new'})
+ const prior={...loan,emi:{...loan.emi,history:[{due:'2024-12-29',account:cash.id}]}}
+ assert.deepEqual(defaultFor(d,prior),{account:cash.id,booking:'new'})
+ const debit=tx()
+ const pending=tx({source:'gmail'})
+ assert.deepEqual(defaultFor({...d,transactions:[debit]}),{account:bank.id,booking:'tx:'+debit.id})
+ assert.deepEqual(defaultFor({...d,transactions:[debit]},loan),{account:bank.id,booking:'tx:'+debit.id})
+ assert.deepEqual(defaultFor({...d,reviews:[pending]}),{account:bank.id,booking:'review:'+pending.id})
+ // A near-date match, multiple candidates or already-confirmed EMI must
+ // explicitly be reviewed rather than preselecting an ambiguous debit.
+ assert.deepEqual(defaultFor({...d,transactions:[{...debit,date:'2025-01-28'}]}),{account:bank.id,booking:''})
+ assert.deepEqual(defaultFor({...d,transactions:[debit],reviews:[pending]}),{account:bank.id,booking:''})
+ assert.deepEqual(defaultFor({...d,transactions:[{...debit,emiLoanId:loan.id,emiDue:date}]}),{account:bank.id,booking:''})
+ assert.deepEqual(defaultFor({...d,transactions:[{...debit,assetId:cash.id}]}),{account:bank.id,booking:''})
+ const inactive={...d,assets:[loan,{...bank,inactive:true},cash]}
+ assert.deepEqual(defaultFor(inactive),{account:cash.id,booking:'new'})
+})
+
+test('loan form exposes editable settings and the confirmation previews automatic balances with a statement override',()=>{
+ const {loan,bank,d}=fixture()
+ const car={...loan,value:66428.9,emi:{day:29,amount:1953.8,left:34,due:'2025-01-29',account:bank.id}}
+ const fields=loanFields(d,car)
+ for(const key of ['emiAmount','emiLeft','emiDue','emiAccount','emiBalanceMode','emiInterestRate']){
+  assert.match(fields,new RegExp('name="'+key+'"'))
+ }
+ assert.match(fields,/name="emiAmount" value="1953\.8"/)
+ assert.match(fields,/name="emiLeft" value="34"/)
+ assert.match(fields,/name="emiDue" value="2025-01-29"/)
+ assert.match(fields,/value="scheduled" selected/)
+ const form=loanConfirmBalance(car)
+ assert.match(form,/AED 64,475\.10/)
+ assert.match(form,/Estimated remaining (?:scheduled )?payments/)
+ assert.match(form,/Use statement balance instead/)
+ assert.match(form,/id="emiValueField" hidden/)
+ assert.match(form,/name="value"[^>]*disabled/)
+ const manual=loanConfirmBalance(loan)
+ assert.match(manual,/name="value"[^>]*required/)
+ assert.doesNotMatch(manual,/id="emiValueField" hidden/)
+ assert.doesNotMatch(manual,/id="emiBalancePreview"/)
 })
