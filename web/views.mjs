@@ -120,7 +120,56 @@ function groupKind(s,a){
   if(custom)return custom.name
   return isSip(a)?'SIP Funds':a.kind==='Fund'?'Lump Sum Funds':a.kind
 }
-function assetRows(s,assets){
+const assetLabels={__proto__:null,Bank:'Bank accounts',Stocks:'Shares',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
+// Stable category keys keep a saved selection valid when the display name changes.
+function assetKey(a){
+  if(a.agreement)return a.kind==='Loan'?'agreement:borrowed':'agreement:lent'
+  if(a.kind==='Other'&&a.categoryId)return 'custom:'+a.categoryId
+  return isSip(a)?'SIP':a.kind
+}
+function assetLabel(s,a){
+  const kind=groupKind(s,a)
+  if(a.agreement||a.categoryId||s.data.masters?.some(r=>r.group==='assets'&&r.id===assetKey(a)))return kind
+  return assetLabels[kind]||kind
+}
+const normalizeCategory=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()
+export function assetFilter(s){
+  // Include holdings in other currencies even while exchange rates are loading.
+  const groups=new Map()
+  for(const a of s.data.assets){
+    const key=assetKey(a)
+    if(groups.has(key))continue
+    const label=assetLabel(s,a)
+    const terms=[label,groupKind(s,a)]
+    if(!key.includes(':'))terms.push(key,assetLabels[key]||key)
+    groups.set(key,{key,label,terms:terms.map(normalizeCategory)})
+  }
+  const list=[...groups.values()].sort((a,b)=>a.label.localeCompare(b.label))
+  const query=normalizeCategory(s.assetQuery||'')
+  let matches=list
+  if(query){
+    const exact=list.filter(g=>g.terms.includes(query))
+    matches=exact.length?exact:list.filter(g=>g.terms.some(term=>term.includes(query)))
+  }else if(groups.has(s.assetCategory))matches=[groups.get(s.assetCategory)]
+  const active=!!query||groups.has(s.assetCategory)
+  const selected=active&&matches.length===1?matches[0].key:''
+  const keys=new Set(matches.map(g=>g.key))
+  return {active,selected,list,matches,items:active?s.data.assets.filter(a=>keys.has(assetKey(a))):s.data.assets}
+}
+export function assetChoices(filter){
+  const pending=filter.active&&!filter.selected
+  const hint=pending?`<option value="pending" disabled selected>${filter.matches.length?filter.matches.length+' matches':'No matches'}</option>`:''
+  return hint+options([['','All categories'],...(pending?filter.matches:filter.list).map(g=>[g.key,g.label])],pending?null:filter.selected)
+}
+function assetSearch(s,filter){
+  if(!filter.list.length)return ''
+  return `<div class="card assetSearch" role="search" aria-label="Asset categories">
+    <label>${i('search',18)}<input type="search" id="assetCategorySearch" value="${esc(s.assetQuery)}" aria-label="Search asset categories" placeholder="Search categories" autocomplete="off" aria-controls="assetResults"></label>
+    <select id="assetCategorySelect" aria-label="Asset category" aria-controls="assetResults">${assetChoices(filter)}</select>
+    <button type="button" class="textbtn" data-act="clearAssetFilter" ${filter.active?'':'hidden'}>Clear</button>
+  </div>`
+}
+function assetRows(s,assets,expand=false){
   if(!assets.length)return rows(s,assets,true)
   const groups=new Map()
   for(const a of assets){
@@ -128,20 +177,19 @@ function assetRows(s,assets){
     if(!groups.has(kind))groups.set(kind,[])
     groups.get(kind).push(a)
   }
-  const labels={__proto__:null,Bank:'Bank accounts',Deposit:'Deposits',Property:'Properties',Loan:'Loans','Credit card':'Credit cards',Car:'Cars',Other:'Other assets'}
   return [...groups].map(([kind,items])=>{
-    if(items.every(a=>a.kind==='Stocks'))return shareGroup(s,items)
+    if(items.every(a=>a.kind==='Stocks'))return shareGroup(s,items,expand)
     const debt=items.every(a=>['Loan','Credit card'].includes(a.kind))
     const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
     const symbol=({__proto__:null,Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
-    return `<details class="assetGroup" data-debt="${items.some(a=>balance(s.data,a)*(debt?1:-1)>0)}" data-kind="${esc(kind)}"><summary class="row">
+    return `<details class="assetGroup" data-debt="${items.some(a=>balance(s.data,a)*(debt?1:-1)>0)}" data-kind="${esc(kind)}"${expand?' open':''}><summary class="row">
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
-      <span class="grow"><b>${esc(s.data.masters?.some(r=>r.group==='assets'&&r.name===kind)?kind:labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
+      <span class="grow"><b>${esc(assetLabel(s,items[0]))}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
       <strong>${s.mask?'••••':displayMoney(s,sum)}</strong>${i('right',16)}</summary>
       ${items.every(a=>a.kind==='Fund')&&items.some(a=>a.currency==='INR'||isSip(a))?sipSummary(s,items)+'<div class="shareTotals"><button class="secondary" data-act="navRefresh">Refresh NAV</button><small>Latest published AMFI NAV · Refresh to check</small></div>':''}${rows(s,items,true)}</details>`
   }).join('')
 }
-function shareGroup(s,stocks){
+function shareGroup(s,stocks,expand){
   const fmt=n=>s.mask?'••••':displayMoney(s,n)
   const positions=stocks.map(a=>{
     const h=a.holding,q=h?.quantity
@@ -152,8 +200,8 @@ function shareGroup(s,stocks){
   const total=positions.reduce((n,p)=>n+p.value,0)
   const invested=positions.every(p=>p.cost!==null)?positions.reduce((n,p)=>n+p.cost,0):null
   const gain=(v,c)=>s.mask?'••••':(v>=c?'+':'')+fmt(v-c)+(c>0?' ('+((v-c)/c*100).toFixed(2)+'%)':'')
-  return `<details class="assetGroup shares" data-kind="${esc(groupKind(s,stocks[0]))}"><summary class="row">
-    <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>${esc(s.data.masters?.find(r=>r.group==='assets'&&r.id==='Stocks')?.name||'Shares')}</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
+  return `<details class="assetGroup shares" data-kind="${esc(groupKind(s,stocks[0]))}"${expand?' open':''}><summary class="row">
+    <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>${esc(assetLabel(s,stocks[0]))}</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
     <strong>${fmt(total)}</strong>${i('right',16)}</summary>
     ${invested===null?'':`<div class="shareTotals"><small>Invested · ${s.currency} ${fmt(invested)}</small><b>Gain / loss · ${gain(total,invested)}</b></div>`}
     ${stocks.some(a=>a.holding?.exchange==='NSE'&&a.holding?.symbol&&a.currency==='INR')?'<div class="shareTotals"><button class="secondary" data-act="prices">Refresh NSE prices</button><small>Latest available closing prices · INR equities</small></div>':''}
@@ -491,27 +539,41 @@ export function filtered(s){
   const list=s.detailFilter?.from||s.detailFilter?.to?s.data.transactions.filter(t=>s.fx||t.currency===s.currency).sort((a,b)=>b.date.localeCompare(a.date)):transactions(s)
   return reportRows(s,list).filter(t=>(!s.category||t.category===s.category)&&(!s.filter||s.filter==='transfer'&&t.transferId||s.filter==='scheduled'&&t.date>today()||s.filter===(['income','expense'].includes(s.filter)?cashFlowType(t):t.type))&&[t.title,t.category,t.source,t.typeId&&masterName(s.data,'types',t.typeId),t.methodId&&masterName(s.data,'methods',t.methodId),s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
 }
+function assetPage(s,t){
+  const filter=assetFilter(s)
+  return assetSearch(s,filter)+`<div id="assetResults">${assetResults(s,filter,t)}</div>`
+}
+export function assetResults(s,filter,t){
+  const assets=filter.items.filter(a=>s.fx||a.currency===s.currency)
+  const fmt=n=>s.mask?'••••':displayMoney(s,n)
+  const n=s.data.reviews.length
+  const results=filter.active&&!assets.length
+    ?`<p class="empty" role="status">${filter.matches.length?'No matching assets in '+esc(s.currency)+'. Check the display currency or refresh rates.':'No matching categories. Try another name or clear the filter.'}</p>`
+    :assetRows(s,assets,filter.active)
+  if(!filter.active)t??=summary(s,s.month)
+  const stats=filter.active?[]:[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]
+  return `
+    ${emiExpenseAttention(assets)}
+    ${assets.filter(a=>a.emi?.due&&a.value>0&&a.emi.due<=today()).map(a=>`<button class="callout" data-act="emi" data-id="${esc(a.id)}">${i('card')} ${esc(a.name)} · EMI due ${a.emi.due} · ${s.currency} ${fmt(convert(s,installment(a),a.currency))} · Confirm payment ${i('right')}</button>`).join('')}
+    ${filter.items.filter(a=>a.kind==='Fund').flatMap(a=>(a.sips||[]).map((p,j)=>{
+      if(sipDue(p))return `<button class="callout" data-act="sip" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · SIP due ${esc(p.due)} · ${esc(a.currency)} ${s.mask?'••••':money(p.amount,a.currency)} · Confirm payment ${i('right')}</button>`
+      if(sipNeedsSetup(p))return `<button class="callout" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · Set SIP payment reminder ${i('right')}</button>`
+      return ''
+    })).join('')}
+    ${!filter.active&&n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
+    ${filter.active?'':`<div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}</div>`}
+    <div class="${filter.active?'filteredAssets':'grid lower'}"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${results}</section>${filter.active?'':allocation(s,assets,fmt)}</div>`
+}
 export function screen(s){
   const t=summary(s,s.month),assets=s.data.assets.filter(a=>s.fx||a.currency===s.currency)
   const fmt=n=>s.mask?'••••':displayMoney(s,n)
   const here=s.tab,home=here==='home',asset=here==='assets',n=s.data.reviews.length
   const tab=nav.find(l=>l[0]===here)
-  const stats=[['Total assets',t.assets],['Liabilities',t.liabilities],['Net worth',t.net]]
   return `<header><div class="wrap head">${brand}<nav aria-label="Main navigation">${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
     <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}<button type="button" aria-label="Help & user guide" title="Help & user guide" data-act="help" class="helpLaunch"><span aria-hidden="true">?</span><b>Help</b></button><button aria-label="Settings" title="Settings" data-act="profile" class="avatar" style="font-size:23px">⚙︎</button></div></div></header>
     <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
     ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${home?'':addButton(asset)}</div></div>
-    ${home?overview(s,t,assets,fmt):asset?`
-    ${emiExpenseAttention(assets)}
-    ${assets.filter(a=>a.emi?.due&&a.value>0&&a.emi.due<=today()).map(a=>`<button class="callout" data-act="emi" data-id="${esc(a.id)}">${i('card')} ${esc(a.name)} · EMI due ${a.emi.due} · ${s.currency} ${fmt(convert(s,installment(a),a.currency))} · Confirm payment ${i('right')}</button>`).join('')}
-    ${s.data.assets.filter(a=>a.kind==='Fund').flatMap(a=>(a.sips||[]).map((p,j)=>{
-      if(sipDue(p))return `<button class="callout" data-act="sip" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · SIP due ${esc(p.due)} · ${esc(a.currency)} ${s.mask?'••••':money(p.amount,a.currency)} · Confirm payment ${i('right')}</button>`
-      if(sipNeedsSetup(p))return `<button class="callout" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${i('chart')} ${esc(a.name)} · Set SIP payment reminder ${i('right')}</button>`
-      return ''
-    })).join('')}
-    ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
-    <div class="card stats">${stats.map(([label,v])=>`<div><small>${label} · ${s.currency}</small><strong>${fmt(v)}</strong></div>`).join('')}</div>
-    <div class="grid lower"><section class="card"><div class="line"><h2>Assets &amp; liabilities</h2>${s.currency==='INR'?`<button class="textbtn" data-act="precision">${s.exactRupees?'Show lakhs':'Show exact ₹'}</button>`:'<small>'+s.currency+'</small>'}</div><button class="textbtn" data-act="categories">${i('assets',16)}Manage categories</button>${assetRows(s,assets)}</section>${allocation(s,assets,fmt)}</div>`:
+    ${home?overview(s,t,assets,fmt):asset?assetPage(s,t):
     `${quickEntry()}
     ${imports(s)}
     ${monthlyTotals(s,t,fmt)}

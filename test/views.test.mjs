@@ -507,3 +507,37 @@ test('credit card assets expose payment and statement actions plus a masked pair
   assert.match(due.textContent,/95\.00/)
   assert.match(flow.querySelector('.paymentTotal strong').textContent,/95\.00/)
 })
+
+test('category search uses the displayed groups, custom IDs and the selected currency',()=>{
+  const s=state({tab:'assets'})
+  const groupId=randomUUID()
+  s.data.assetCategories=[{id:groupId,name:'Tools & equipment'}]
+  const item=(kind,extra={})=>({kind,id:randomUUID(),currency:'AED',name:'Example '+kind,value:100,...extra})
+  s.data.assets.push(item('Fund',{fundType:'sip'}),item('Fund'),item('Property'),item('Gold'),item('Stocks'),
+    item('Other',{categoryId:groupId}),item('Other'),item('Bank',{name:'Gold is only in the account name'}))
+  const page=overrides=>dom(screen({...s,...overrides}))
+  const open=options=>contents(page(options),'.assetGroup[open] summary b')
+  const before=structuredClone(s.data)
+  for(const [assetQuery,label] of [['sIp','SIP Funds'],['shares','Shares'],['stoCKs','Shares'],['property','Properties'],
+    ['GOLD','Gold'],['Bank','Bank accounts'],['lump','Lump Sum Funds'],['Tools &','Tools & equipment']]){
+    const doc=page({assetQuery})
+    assert.deepEqual(contents(doc,'.assetGroup summary b'),[label])
+    assert.deepEqual(open({assetQuery}),[label])
+    assert.equal(doc.querySelector('.allocation,.stats'),null)
+  }
+  assert.equal(page({assetQuery:'bank'}).querySelectorAll('.assetGroup button.row').length,2)
+  assert.equal(page({assetQuery:'xyz'}).querySelectorAll('.assetGroup').length,0)
+  assert.match(page({assetQuery:'xyz'}).querySelector('#assetResults [role="status"]').textContent,/No matching categories/)
+  assert.equal(page({assetCategory:'Deposit'}).querySelectorAll('.assetGroup').length,0)
+  assert.deepEqual(open({assetCategory:'Deposit',currency:'INR'}),['Deposits'])
+  assert.deepEqual(open({assetCategory:'custom:'+groupId}),['Tools & equipment'])
+  assert.deepEqual(open({assetCategory:'custom:deleted'}),[])
+  assert.equal(page({assetCategory:'custom:deleted'}).querySelectorAll('.assetGroup').length,9)
+  assert.equal(page({tab:'home',assetCategory:'Gold'}).querySelector('#assetCategorySearch'),null)
+  assert.equal(page({tab:'flow',assetCategory:'Gold'}).querySelector('#assetCategorySelect'),null)
+  assert.deepEqual(s.data,before)
+  s.data.assetCategories[0].name='Updated <Tools>'
+  assert.deepEqual(open({assetCategory:'custom:'+groupId}),['Updated <Tools>'])
+  s.data.masters=[{group:'assets',id:'Stocks',name:'My shares'}]
+  assert.deepEqual(open({assetCategory:'Stocks'}),['My shares'])
+})

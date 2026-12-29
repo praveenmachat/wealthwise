@@ -7,7 +7,8 @@ import {apply,emptyState,currencies,balance,cardStatement,totals} from '../web/l
 // Exercise the actual delegated frontend handlers on a synthetic DOM and
 // ledger. No external APIs, account data or browser automation are required.
 test('dialog focus, EMI, credit card payments and Gmail reconciliation work with synthetic records', async t=>{
-  const {window,document}=parseHTML(await readFile(new URL('../web/index.html',import.meta.url),'utf8'))
+  const html=await readFile(new URL('../web/index.html',import.meta.url),'utf8')
+  let {window,document}=parseHTML(html)
   const restore=[]
   const expose=(key,value)=>{
     const old=Object.getOwnPropertyDescriptor(globalThis,key)
@@ -40,7 +41,10 @@ test('dialog focus, EMI, credit card payments and Gmail reconciliation work with
     sheet.open=false;sheet.removeAttribute('open');active=document.body
     sheet.dispatchEvent(new window.Event('close'))
   }
-  const storage=()=>({getItem:()=>null,setItem(){},removeItem(){}})
+  const storage=()=>{
+    const values=new Map()
+    return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)}
+  }
   const id=()=>crypto.randomUUID()
   const bank={id:id(),kind:'Bank',currency:'AED',name:'Test checking',value:1000}
   const card={id:id(),kind:'Credit card',currency:'AED',name:'Test credit card',last4:'9876',value:400}
@@ -51,7 +55,7 @@ test('dialog focus, EMI, credit card payments and Gmail reconciliation work with
   const alert=(title)=>({id:id(),title,type:'expense',category:'Bills',amount:20,date:'2025-01-30',currency:'AED',source:'gmail'})
   const reviews=[alert('First alert'),alert('Second alert')]
   let data={...emptyState(),assets:[loan,scheduled,importedLoan,bank,card],transactions:[imported],reviews},revision=1
-  const accountId=id()
+  let accountId=id()
   // Suppress long-lived timers and browser globals for this isolated test file.
   const timers=[]
   const nativeInterval=setInterval,nativeTimeout=setTimeout
@@ -439,4 +443,61 @@ test('dialog focus, EMI, credit card payments and Gmail reconciliation work with
     assert.equal(data.budget.items[0].payments[0].tx,existing.id)
     assert.ok(data.budget.items[0].due>today)
   }
+
+  await t.test('asset category search expands matches and restores the last category per account',async()=>{
+    const cash={id:id(),kind:'Cash',name:'Wallet',currency:'AED',value:0}
+    data={...emptyState(),assets:[bank,card,cash]}
+    const original=accountId,key='ww-asset-category:'+original,initialRevision=revision
+    const assets=()=>click('nav [data-tab="assets"]')
+    const visible=()=>[...document.querySelectorAll('.assetGroup')].filter(el=>!el.hidden&&el.style.display!=='none')
+    const all=()=>assert.deepEqual(visible().map(el=>el.dataset.kind).sort(),['Bank','Cash','Credit card'])
+    const expanded=kind=>{
+      const groups=visible()
+      assert.deepEqual(groups.map(el=>el.dataset.kind),[kind])
+      assert.ok(groups[0].open||groups[0].hasAttribute('open'),kind+' should expand automatically')
+    }
+    const search=async value=>{
+      const field=$('input[type="search"]#assetCategorySearch')
+      assert.ok(field)
+      field.focus()
+      field.value=value
+      field.dispatchEvent(new window.Event('input',{bubbles:true}))
+      await tick()
+    }
+    // A new document and module discard the old handlers and in-memory preferences.
+    const reopen=async user=>{
+      accountId=user
+      ;({window,document}=parseHTML(html))
+      expose('window',window);expose('document',document)
+      window.scrollTo=()=>{}
+      await import('../web/app.mjs?workflow='+id())
+      await tick()
+      assert.equal($('main h1').textContent,'Income & expenses')
+      await assets()
+    }
+    await click('[data-act="refresh"]')
+    await assets()
+    all()
+    await search('bAn')
+    expanded('Bank')
+    await search('bank')
+    assert.equal(localStorage.getItem(key),'Bank')
+    await click('nav [data-tab="flow"]')
+    await assets()
+    expanded('Bank')
+    await search('cash')
+    expanded('Cash')
+    assert.equal(localStorage.getItem(key),'Cash')
+    await reopen(id())
+    all()
+    await reopen(original)
+    expanded('Cash')
+    await click('[data-act="clearAssetFilter"]')
+    assert.equal($('#assetCategorySearch').value,'')
+    assert.equal(localStorage.getItem(key),null)
+    all()
+    await reopen(original)
+    all()
+    assert.equal(revision,initialRevision,'Filtering must not write to the ledger')
+  })
 })

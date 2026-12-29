@@ -7,7 +7,7 @@ import {profileType,profiles,reverseTrade} from './positions.mjs'
 import {drafts,matchDraft} from './asset-scan.mjs'
 import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiBeforePayment,emiEligible,emiCandidates,emiDuplicateMatches,cardPaymentCandidates,cardPaymentDuplicateMatches,cardPaymentReviewSide,cardStatement,sameDayCardPayments,monthlyDate,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
-import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody,loanFields,loanConfirmBalance,emiBookingDefaults} from './views.mjs'
+import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,assetFilter,assetResults,assetChoices,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody,loanFields,loanConfirmBalance,emiBookingDefaults} from './views.mjs'
 import {icon} from './icons.mjs'
 import {parseAlert,parseCardStatement} from './parse.mjs'
 import {readImage} from './ocr.mjs'
@@ -31,6 +31,7 @@ function notify(message){
 function signedOut(reason=''){
   sessionEpoch++;modalSerial++;formSubmit=null
   modalReturnFocus=null
+  s.assetCategory='';s.assetQuery='';s.savedAssetCategory=''
   s.detailFilter=null;s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab=DEFAULT_TAB;s.mask=false
   clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
@@ -94,12 +95,37 @@ function restoreRootFocus(ref,fallback=false){
     if(ref?.range&&typeof el.setSelectionRange==='function')el.setSelectionRange(...ref.range)
   }
 }
+// Store a category identifier only. Searches and asset details stay in memory.
+const assetPreferenceKey=()=>'ww-asset-category:'+s.accountId
+function restoreAssetFilter(){
+  s.assetQuery=''
+  s.savedAssetCategory=''
+  try{s.savedAssetCategory=localStorage.getItem(assetPreferenceKey())||''}catch{}
+  s.assetCategory=s.savedAssetCategory
+}
+function updateAssetFilter(key,query=''){
+  s.assetQuery=query
+  s.assetCategory=key
+  const filter=assetFilter(s)
+  if(filter.selected||!query.trim()){
+    s.assetCategory=s.savedAssetCategory=filter.selected
+    try{
+      if(filter.selected)localStorage.setItem(assetPreferenceKey(),filter.selected)
+      else localStorage.removeItem(assetPreferenceKey())
+    }catch{notify('This browser cannot save the category for your next visit.')}
+  }
+  // Keep the search field mounted, including its caret and mobile keyboard.
+  if(!query)$('#assetCategorySearch').value=''
+  $('#assetCategorySelect').innerHTML=assetChoices(filter)
+  $('[data-act="clearAssetFilter"]').hidden=!filter.active
+  $('#assetResults').innerHTML=assetResults(s,filter)
+}
 function draw(){
   if(!s.data)return
   const focused=rootFocus()
   const expanded=new Set([...root.querySelectorAll('.assetGroup[open]')].map(el=>el.dataset.kind))
   root.innerHTML=screen(s)
-  for(const el of root.querySelectorAll('.assetGroup'))el.open=expanded.has(el.dataset.kind)
+  for(const el of root.querySelectorAll('.assetGroup'))if(expanded.has(el.dataset.kind))el.open=true
   restoreRootFocus(focused)
 }
 function modal(title,html,onSubmit){
@@ -173,6 +199,7 @@ async function reload(){
   const row=await api('ledger')
   const first=!s.accountId
   Object.assign(s,row)
+  if(first)restoreAssetFilter()
   // Include email to tell legacy tabs to clear themselves too. Current tabs compare account IDs.
   if(first&&row.data.preferredCurrency)s.currency=row.data.preferredCurrency
   if(first)sessionChannel?.postMessage({accountId:s.accountId,email:s.email})
@@ -197,6 +224,7 @@ async function save(action){
   apply(s.data,action)
   const row=await api('ledger',{revision:s.revision,action})
   Object.assign(s,row)
+  if(s.assetCategory&&s.assetQuery)s.assetQuery=''
   if(['invest','moveSips','transfer','refund','finance','cardPayment'].includes(action.op))s.detailFilter=null
   if(action.op==='invest'||action.op==='moveSips'){
     if(action.date)s.month=action.date.slice(0,7)
@@ -1206,6 +1234,11 @@ async function click(b){
   if(feature)return feature()
   if(tab){
     const {target,filter,category,group,plan,side}=b.dataset
+    // Explicit dashboard links can reveal another group without replacing the preference.
+    if(tab==='assets'){
+      s.assetQuery=''
+      s.assetCategory=target?'':s.savedAssetCategory
+    }
     s.detailFilter=null;s.tab=tab;s.q='';s.filter=filter||'';s.category=category||''
     if(month)s.month=month
     draw()
@@ -1250,6 +1283,7 @@ async function click(b){
       openGuide(modal,esc)
       break
     }
+    case 'clearAssetFilter':updateAssetFilter('');$('#assetCategorySelect').focus({preventScroll:true});break
     case 'clearCategory':s.category='';draw();root.querySelector('.filters')?.scrollIntoView({block:'start'});break
     case 'clearFilters':{
       s.detailFilter=null
@@ -1476,6 +1510,7 @@ document.addEventListener('input',e=>{
   }
   if(el.name==='number'&&el.form?.elements.last4&&/\d{4}$/.test(el.value))el.form.elements.last4.value=el.value.slice(-4)
   if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
+  if(el.id==='assetCategorySearch')updateAssetFilter('',el.value)
   if(el.form?.id==='assetForm'&&el.name==='value')assetHint()
   if(el.form?.id==='entryForm'&&!['confirm','distinctEmi','distinctCard'].includes(el.name)){
     $('#confirm').replaceChildren();$('#confirm').hidden=true
@@ -1486,6 +1521,7 @@ document.addEventListener('change',e=>{
   if(el.id==='file'&&el.files[0]){const file=el.files[0];el.value='';run(()=>scan(file))}
   if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
   if(el.id==='filter'){s.category='';s.filter=el.value;draw()}
+  if(el.id==='assetCategorySelect')updateAssetFilter(el.value)
   if(el.form?.id==='assetForm'&&['kind','fundType','currency','emiEnabled','emiBalanceMode'].includes(el.name)){
     if(el.name==='kind'&&el.value==='SIP'&&!el.form.elements.schemeCode.value){el.form.elements.currency.value='INR';$('#useNav').checked=true}
     assetHint()
