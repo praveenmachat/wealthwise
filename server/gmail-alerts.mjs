@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { parseHTML } from 'linkedom'
-import { parseAlert } from '../web/parse.mjs'
+import { parseAlert, cardPaymentHint } from '../web/parse.mjs'
 import { defaultMethodId, warningsFor, sipHint, sipChoices } from '../web/ledger.mjs'
 
 // Strict address syntax also prevents additional search expressions in the query.
@@ -73,10 +73,22 @@ export function ingest(data, connection, mail) {
     return 'skipped'
   const alert = parseAlert(text, { source: 'gmail', today })
   if (alert.confidence === 'ignore') return 'skipped'
-  const { warnings, last4, currency, type, amount, title, category, date, balance } = alert
+  // Some banks describe the repayment only in the subject. Detect its purpose
+  // using both subject and body, but extract the amount/date from the body
+  // only so repeated subject values cannot create another transaction.
+  const paymentHint = subject ? cardPaymentHint(subject + '\n' + text) : null
+  if(paymentHint&&!alert.cardPaymentSide){
+    Object.assign(alert,paymentHint,{title:'Credit card payment',confidence:'review'})
+    alert.type=paymentHint.cardPaymentSide==='bank'?'expense':paymentHint.cardPaymentSide==='card'?'income':alert.type
+    alert.last4=paymentHint.cardPaymentSide==='bank'?paymentHint.cardPaymentBankLast4||null:
+      paymentHint.cardPaymentSide==='card'?paymentHint.cardPaymentCardLast4||null:null
+    alert.warnings.push('Possible credit card repayment. Review as a bank-to-card payment, not income or spending.')
+  }
+  const { warnings, last4, currency, type, amount, title, category, date, balance, cardPaymentSide } = alert
   if (/\b(?:summary|statement|prior payment|reversal|reversed|promotional|reminder|credit card bill|offer|invoice|refund|chargeback|requested|dispute|disputed)\b/i.test(subject || ''))
     warnings.push('Check the alert before recording this transaction.')
-  const matches = last4 ? data.assets.filter(a => ['Bank', 'Credit card'].includes(a.kind)
+  const eligibleSide = a => !cardPaymentSide || cardPaymentSide==='bank'&&a.kind==='Bank'||cardPaymentSide==='card'&&a.kind==='Credit card'
+  const matches = last4 ? data.assets.filter(a => eligibleSide(a)&&['Bank', 'Credit card'].includes(a.kind)
     && (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency === currency) : []
   const account = matches.length === 1 && !matches[0].inactive ? matches[0] : null
   const assetId = account?.id ?? null
@@ -87,16 +99,16 @@ export function ingest(data, connection, mail) {
   if (date && Date.parse(today) - Date.parse(date) > 7 * 86400000)
     warnings.push('The transaction date is over a week before the alert.')
   const item = { id: randomUUID(), source: 'gmail', assetId }
-  if (type && amount > 0 && date) {
-    warnings.push(...warningsFor(data, { ...item, date, type, amount, currency }, balance))
+  if ((type||cardPaymentSide) && amount > 0 && date) {
+    warnings.push(...warningsFor(data, { ...alert, ...item }, balance))
     if (data.reviews.some(t => t.type === type && t.amount === amount && t.date === date && t.currency === currency))
       warnings.push('A similar alert is waiting for review. Check for a duplicate.')
   }
-  if(sipHint({...alert,description:subject+' '+text})||sipChoices(data,alert).length){
+  if(!cardPaymentSide&&(sipHint({...alert,description:subject+' '+text})||sipChoices(data,alert).length)){
     alert.sipCandidate=true
     warnings.push('Possible SIP debit. Match the investment before saving.')
   }
-  if (connection.auto && alert.confidence === 'high' && !warnings.length && type && amount > 0 && date) {
+  if (connection.auto && !cardPaymentSide && alert.confidence === 'high' && !warnings.length && type && amount > 0 && date) {
     const methodId = defaultMethodId(data, account)
     data.transactions.unshift({ ...item, type, title, category, amount, date, currency, ...(methodId ? {methodId} : {}) })
     return 'posted'

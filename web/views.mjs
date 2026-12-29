@@ -2,7 +2,7 @@ import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
 import {shortcutAction} from './launch.mjs'
-import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit} from './ledger.mjs'
+import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit,cardStatement} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -149,6 +149,28 @@ function originalValue(s,a){
   const prefix={INR:'₹',AED:'AED ',USD:'US$',EUR:'€',GBP:'£'}[a.currency]
   return `<small class="originalValue">${prefix}${money(balance(s.data,a),a.currency)} · Original value</small>`
 }
+// Keep a card's recorded balance separate from its verified statement due.
+export function cardAccountDetails(s,a){
+  if(a?.kind!=='Credit card')return ''
+  const statement=cardStatement(s.data,a,today())
+  const fmt=n=>esc(a.currency)+' '+(s.mask?'••••':money(n,a.currency))
+  const dates=[a.info?.billing&&'Billing day '+a.info.billing,a.info?.payment&&'Payment day '+a.info.payment].filter(Boolean)
+  const settlements=s.data.transactions.filter(t=>t.assetId===a.id&&t.type==='transferIn'&&t.transferId)
+    .map(t=>({t,bank:s.data.assets.find(b=>['Bank','Cash'].includes(b.kind)&&s.data.transactions.some(x=>x.transferId===t.transferId&&x.type==='transferOut'&&x.assetId===b.id))}))
+    .filter(x=>x.bank).sort((x,y)=>String(y.t.date).localeCompare(String(x.t.date)))
+  return `<div class="cardAccountDetails">
+    ${statement?`<small class="cardStatementStatus${statement.overdue?' late':''}">${statement.remaining>0?'Statement remaining · '+fmt(statement.remaining)+' · '+(statement.overdue?'Overdue since ':'Due ')+esc(budgetDate(statement.due)):'Statement paid · '+esc(budgetDate(statement.date))}</small>
+    ${statement.minimumRemaining>0?`<small>Minimum remaining · ${fmt(statement.minimumRemaining)}</small>`:''}`:'<small>Statement not recorded</small>'}
+    ${dates.length?`<small>${esc(dates.join(' · '))}</small>`:''}
+    <div class="cardActions">
+      ${a.inactive?'':`<button type="button" class="secondary" data-act="payCard" data-id="${esc(a.id)}">Pay card</button>`}
+      <button type="button" class="secondary" data-act="cardSettings" data-id="${esc(a.id)}">Statement settings</button>
+    </div>
+    ${settlements.length?`<details class="cardPaymentHistory"><summary>Payment history (${settlements.length})</summary>
+      ${settlements.map(({t,bank})=>`<button class="cardPaymentItem" type="button" data-act="showTransfer" data-id="${esc(t.id)}"><span>${esc(budgetDate(t.date))}<small>${esc(bank.name)}</small></span><span>${fmt(t.amount)}</span>${i('right',15)}</button>`).join('')}</details>`:''}
+  </div>`
+}
+
 export function rows(s,items,asset=false){
   if(!items.length){
     const narrowed=!asset&&(String(s.q??'').trim()||s.filter||s.category)
@@ -169,7 +191,7 @@ export function rows(s,items,asset=false){
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
       <strong class="${!asset&&incoming?'green':''}">${asset||cashFlowType(it)==='writeOff'?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${target==='entry'?'<span class="editLabel">Edit</span>':asset&&it.kind==='Loan'&&!it.agreement?'<span class="editLabel">Edit loan</span>':linked?'':i('right',15)}
     </button>`
-    return linked?`<div class="linkedEntry">${row}${editPosting(it)}</div>`:row
+    return asset&&it.kind==='Credit card'?`<div class="cardAccount">${row}${cardAccountDetails(s,it)}</div>`:linked?`<div class="linkedEntry">${row}${editPosting(it)}</div>`:row
   }).join('')
 }
 // Bank/cash defaults are only suggestions; active same-currency accounts and
@@ -505,22 +527,27 @@ function upcomingPanel(s,fmt,preview=false){
   const now=today(),schedule=upcomingPayments(s.data,s.currency,now,s.fx)
   const {rows,cards,total}=schedule
   const overdue=rows.some(r=>r.due<now)
-  const labels={EMIs:'EMI',SIPs:'SIP',Borrowed:'Loan repayment',Other:'Bill',Cards:'Card balance'}
+  const labels={EMIs:'EMI',SIPs:'SIP',Borrowed:'Loan repayment',Other:'Bill',Cards:'Card balance','Card statements':'Card statement'}
   const native=r=>esc(r.currency)+' '+(s.mask?'••••':money(r.amount,r.currency))
   function payment(r){
     const asset=s.data.assets.find(a=>a.id===r.id)
     const late=r.due&&r.due<now
-    const info=[labels[r.kind]]
-    if(r.estimated)info.push('Estimated')
+    const info=[r.balanceKind==='other'?'Other card balance':r.balanceKind==='statementFuture'?'Statement beyond 30 days':labels[r.kind]]
+    if(r.balanceKind==='unknown')info.push(r.estimated?'Estimated payment day':'Statement not recorded')
+    else if(r.estimated)info.push('Estimated')
     if(late)info.push('Overdue')
-    else if(!r.due)info.push('Due date not set')
+    else if(!r.due&&r.balanceKind!=='other'&&r.balanceKind!=='unknown')info.push('Due date not set')
     else if(r.due===now)info.push('Today')
+    if(r.minimumRemaining>0)info.push('Minimum remaining '+esc(r.currency)+' '+(s.mask?'••••':money(r.minimumRemaining,r.currency)))
     if(r.count>1)info.push(r.count+' payments')
     let dest=''
     if(r.kind==='Other')dest='data-act="commitments"'
     else if(r.kind==='Borrowed')dest='data-act="agreement" data-id="'+esc(r.id)+'"'
     else if(asset){
-      if(r.kind==='EMIs'&&asset.emi?.due===r.due&&r.due<=now){
+      if(r.kind==='Card statements'||r.kind==='Cards'){
+        dest='data-act="'+(asset.inactive?'cardSettings':'payCard')+'" data-id="'+esc(r.id)+'"'
+        if(!asset.inactive)info.push('Pay card')
+      }else if(r.kind==='EMIs'&&asset.emi?.due===r.due&&r.due<=now){
         dest='data-act="emi" data-id="'+esc(r.id)+'"'
         info.push(r.count>1?'Confirm next payment':'Confirm payment')
       }else if(r.kind==='SIPs'&&asset.sips?.[r.plan]?.due===r.due&&r.due<=now){
@@ -545,7 +572,7 @@ function upcomingPanel(s,fmt,preview=false){
     <div class="paymentList">${rows.slice(0,3).map(payment).join('')||'<p>No payments scheduled in the next 30 days.</p>'}</div>
     ${!preview&&more>0?`<details class="paymentMore"><summary>${more} more payment${more===1?'':'s'}</summary>${rows.slice(3).map(payment).join('')}</details>`:''}
     ${!preview&&cards.length?`<details class="cardBalances"><summary>Credit card balances (${cards.length})</summary>
-      <small>These are current balances. Check your statements for the amounts due. They are excluded from the scheduled total.</small>
+      <small>Unverified balances, other card spending and statements due after 30 days are shown separately. Only recorded statements due within 30 days or overdue enter the scheduled total.</small>
       ${cards.map(payment).join('')}</details>`:''}
   </section>`
 }

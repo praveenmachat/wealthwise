@@ -108,6 +108,17 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .agreementSummary b{display:block;margin-top:6px}
 .agreementActions{display:flex;gap:8px;flex-wrap:wrap}
 .agreementActions .secondary{flex:auto;padding-inline:12px}
+.cardAccountDetails{padding:0 4px 13px;display:grid;gap:7px;min-width:0}
+.cardStatementStatus{color:var(--green);font-weight:700}
+.cardStatementStatus.late{color:#a03920}
+.cardActions{display:flex;flex-wrap:wrap;gap:8px}
+.cardActions .secondary{flex:1;min-width:min(120px,100%);min-height:44px;padding:8px 11px;font-size:13px}
+.cardPaymentHistory{border-top:1px solid var(--border)}
+.cardPaymentHistory summary{color:var(--green);font-size:13px;font-weight:750;padding:11px 0;cursor:pointer}
+.cardPaymentItem{display:flex;width:100%;justify-content:flex-start;align-items:center;text-align:left;padding:10px 0;gap:8px;min-height:44px;border-bottom:1px solid #edf1ee;font-size:13px}
+.cardPaymentItem>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.cardPaymentItem>span:nth-child(2){text-align:right;max-width:46%;overflow-wrap:anywhere}
+.cardPaymentItem:hover{background:#f3f8f5}
 .loanSettings h3{font-size:16px;margin:4px 0 0}
 .loanSettings{border-top:1px solid var(--border);padding-top:12px}
 .emiBalance{gap:10px}

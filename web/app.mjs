@@ -1,5 +1,5 @@
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,emiDuplicateMatches,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,emiDuplicateMatches,cardPaymentCandidates,cardPaymentDuplicateMatches,cardPaymentReviewSide,cardStatement,monthlyDate,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
 import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody,loanFields,loanConfirmBalance,emiBookingDefaults} from './views.mjs'
 import {icon} from './icons.mjs'
@@ -203,14 +203,22 @@ async function save(action){
     const loan=s.data.assets.find(a=>a.id===action.id)
     if(!s.fx&&loan)s.currency=loan.currency
   }
+  if(action.op==='cardPayment'){
+    s.tab='flow';s.month=action.date.slice(0,7);s.filter='';s.q='';s.category=''
+    const card=s.data.assets.find(a=>a.id===action.card)
+    if(!s.fx&&card)s.currency=card.currency
+  }
   // A reviewer can work through a queue without reopening it after every alert.
-  const reviewing=action.op==='dismiss'||action.op==='transaction'&&action.reviewId||action.op==='invest'&&action.review
+  const reviewing=action.op==='dismiss'||action.op==='transaction'&&action.reviewId||action.op==='invest'&&action.review||action.op==='cardPayment'&&action.reviewIds?.length
   if(reviewing){draw();reviewList()}
   else{sheet.close();draw()}
   if(['emi','emiExpense'].includes(action.op)){
     const expense=action.payment.existing?'linked':'recorded'
     return notify(action.op==='emi'?'EMI confirmed · expense '+expense+' · loan updated.':'EMI expense '+expense+' · loan unchanged.')
   }
+  if(action.op==='cardPayment')return notify(action.matchId?'Existing card payment matched · no duplicate transfer.':action.editId?'Card payment corrected · balances updated.':'Card payment recorded · balances updated.')
+  if(action.op==='removeCardPayment')return notify('Card payment removed · both balance effects reversed.')
+  if(action.op==='cardSettings')return notify('Card settings saved.')
   if(action.op.startsWith('budget'))return notify('Commitments updated. No transaction was added.')
   if(action.op==='editFinance')return notify('Changes saved. Balances updated.')
   notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & Borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
@@ -220,6 +228,242 @@ const input=(key,label,value='',extra='')=>`<label>${label}<input name="${key}" 
 const amount='type="number" inputmode="decimal" step="0.01" required placeholder="0.00"'
 const btn=(text,act='',kind='primary')=>`<button class="${kind}" ${act?'type="button" data-act="'+act+'"':'type="submit"'}>${text}</button>`
 const erase=(act,key,title)=>`<button type="button" data-act="${act}" data-id="${key}" class="danger">${title}</button>`
+// Card repayments are recorded, not initiated at the bank. The preview is
+// derived from the selected accounts and the exact entries being reconciled.
+const cardMoney=(n,a)=>a.currency+' '+money(n,a.currency)
+const isPayingAccount=a=>a&&['Bank','Cash'].includes(a.kind)&&!a.inactive
+const getAsset=key=>s.data.assets.find(a=>a.id===key)
+function cardPair(key){
+  const t=s.data.transactions.find(t=>t.id===key||t.transferId===key)
+  if(!t?.transferId)return null
+  const out=s.data.transactions.find(x=>x.transferId===t.transferId&&x.type==='transferOut')
+  const incoming=s.data.transactions.find(x=>x.transferId===t.transferId&&x.type==='transferIn')
+  const card=getAsset(incoming?.assetId),bank=getAsset(out?.assetId)
+  return out&&incoming&&card?.kind==='Credit card'&&bank&&['Bank','Cash'].includes(bank.kind)?{out,incoming,card,bank}:null
+}
+function cardPayer(a,preferred=''){
+  const active=s.data.assets.filter(b=>isPayingAccount(b)&&b.currency===a?.currency)
+  const found=x=>active.some(b=>b.id===x)
+  if(found(preferred))return preferred
+  if(found(a?.payingAccount))return a.payingAccount
+  const recent=s.data.transactions.filter(t=>t.type==='transferIn'&&t.assetId===a?.id&&t.transferId)
+    .sort((x,y)=>y.date.localeCompare(x.date)).map(t=>cardPair(t.id)?.bank.id).find(found)
+  return recent||(active.length===1?active[0].id:'')
+}
+function cardHint(t,kind){
+  const key=kind==='Credit card'?t?.cardPaymentCardLast4:t?.cardPaymentBankLast4
+  const known=getAsset(t?.assetId)
+  if(known&&(kind==='Credit card'?known.kind===kind:isPayingAccount(known))&&known.currency===t?.currency)return known.id
+  const last=key||((kind==='Credit card'?t?.cardPaymentSide==='card'||t?.type==='income':t?.cardPaymentSide==='bank'||t?.type==='expense')?t?.last4:null)
+  const matches=s.data.assets.filter(a=>!a.inactive&&a.currency===t?.currency&&(kind==='Credit card'?a.kind===kind:isPayingAccount(a))&&last&&(a.last4===last||a.debitLast4===last))
+  return matches.length===1?matches[0].id:''
+}
+function cardSettingsForm(a){
+  if(a?.kind!=='Credit card')throw Error('Choose a credit card.')
+  const stmt=a.statement
+  const payers=s.data.assets.filter(b=>isPayingAccount(b)&&b.currency===a.currency)
+  const cycle=()=>{
+    const form=$('#cardSettings'),e=form.elements
+    const b=Number(e.billing.value),p=Number(e.payment.value)
+    if(b>=1&&b<=31){
+      let date=monthlyDate(today(),b,0)
+      if(date>today())date=monthlyDate(today(),b,-1)
+      e.statementDate.value=date
+      if(p>=1&&p<=31){
+        let due=monthlyDate(date,p,0)
+        if(due<=date)due=monthlyDate(date,p,1)
+        e.statementDue.value=due
+      }
+    }
+  }
+  modal('Edit credit card',`<form id="cardSettings">
+    <b>${esc(a.name)}</b><small>Current outstanding · ${esc(cardMoney(balance(s.data,a),a))}</small>
+    <div class="pair">${input('billing','Monthly billing date (day)',a.info?.billing??'','type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="e.g. 15"')}${input('payment','Monthly payment date (day)',a.info?.payment??'','type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="e.g. 5"')}</div>
+    <small>These dates repeat monthly; a shorter month uses its last day.</small>
+    ${select('account','Preferred paying account',[['','Choose when paying'],...payers.map(b=>[b.id,b.name])],a.payingAccount||'')}
+    <label class="check"><input type="checkbox" name="track" ${stmt?'checked':''}> Track latest billed statement amount</label>
+    <section id="statementFields" class="stack" ${stmt?'':'hidden'}>
+      <div class="pair">${input('statementDate','Statement date',stmt?.date??'','type="date" min="1900-01-01" max="'+today()+'"')}${input('statementDue','Statement due date',stmt?.due??'','type="date" min="1900-01-01"')}</div>
+      <button type="button" class="textbtn" id="latestCardCycle">Use latest billing cycle</button>
+      ${input('statementAmount','Billed amount ('+a.currency+')',stmt?.amount??'',amount.replace('required','')+' min="0"')}
+      ${input('statementMinimum','Minimum due (optional)',stmt?.minimum??'',amount.replace('required','')+' min="0"')}
+      <small>Use the billed amount on the statement (not the current card balance). Payments dated after the statement reduce its remaining amount automatically.</small>
+    </section>
+    ${btn('Save card settings')}
+    <button type="button" class="secondary" data-act="asset" data-id="${esc(a.id)}">Edit account details</button>
+  </form>`,async f=>{
+    const num=k=>f[k]?.trim()?Number(f[k]):null
+    const track=$('#cardSettings').elements.track.checked
+    if(track&&(!f.statementDate||!f.statementDue||f.statementAmount===''||f.statementAmount==null))throw Error('Enter the statement date, due date and billed amount.')
+    await save({op:'cardSettings',id:a.id,account:f.account||null,billing:num('billing'),payment:num('payment'),
+      statement:track?{date:f.statementDate,due:f.statementDue,amount:num('statementAmount'),minimum:num('statementMinimum')}:null})
+  })
+  const e=$('#cardSettings').elements
+  function toggle(){
+    $('#statementFields').hidden=!e.track.checked
+    for(const k of ['statementDate','statementDue','statementAmount','statementMinimum']){
+      e[k].disabled=!e.track.checked;e[k].required=e.track.checked&&k!=='statementMinimum'
+    }
+    if(e.track.checked&&!e.statementDate.value)cycle()
+  }
+  e.track.onchange=toggle
+  $('#latestCardCycle').onclick=cycle
+  e.billing.onchange=e.payment.onchange=()=>{if(e.track.checked&&!stmt)cycle()}
+  toggle()
+}
+function cardPaymentForm(a,context={}){
+  const {draft={},review=false,posted=false,editId,from:providedFrom}=context
+  const original=editId?cardPair(editId):null
+  if(editId&&!original)throw Error('Refresh to see the latest card payment.')
+  if(original)a=original.card
+  const cards=s.data.assets.filter(c=>c.kind==='Credit card'&&(!c.inactive||c.id===original?.card.id)&&(!draft.currency||draft.currency===c.currency||c.id===a?.id))
+  if(!cards.length)return modal('Credit card payment','<p>Add a credit card in the payment currency first.</p>'+(review?btn('Back to alerts','reviews','secondary')+erase('dismiss',draft.id,'Dismiss alert'):btn('Close','close','secondary')))
+  const hinted=cardHint(draft,'Credit card')
+  if(!a)a=cards.find(c=>c.id===hinted)||(cards.length===1?cards[0]:null)
+  if(a&&!cards.some(c=>c.id===a.id))throw Error('Choose an active credit card in the payment currency.')
+  const preferred=original?.bank.id||providedFrom||cardHint(draft,'Bank')
+  const suggested=c=>{const statement=c&&cardStatement(s.data,c,today());return statement?.remaining>0?statement.remaining:Math.max(0,c?balance(s.data,c):0)}
+  const initialAmount=original?.out.amount??draft.amount??(a?suggested(a):0)
+  const initialDate=original?.out.date||draft.date||today()
+  const label=t=>t.date+' · '+t.currency+' '+money(t.amount,t.currency)+' · '+t.title+(t.assetId&&getAsset(t.assetId)?' · '+getAsset(t.assetId).name:'')
+  modal(original?'Edit card payment':'Confirm credit card payment',`<form id="cardPaymentForm">
+    ${draft.source?'<small>Review the imported payment. This is a transfer, not an income or expense.</small>':''}
+    ${select('card','Credit card',[['','Select credit card'],...cards.map(c=>[c.id,c.name+' · '+c.currency])],a?.id||'')}
+    <small id="cardCurrent" role="status"></small>
+    ${select('from','Paying account',[['','Choose bank or cash account']],a?cardPayer(a,preferred):'')}
+    <div class="pair">${input('amount','Amount paid',initialAmount||'',amount+' min="0.01"')}${input('date','Payment date',initialDate,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
+    <div id="cardExistingField" hidden>${select('matchId','Matching payment',[['','Choose how to record this payment'],['new','Record a separate payment']],'')}</div>
+    <div id="cardCandidates" class="stack" hidden>
+      <small>Check matching entries before recording another debit or credit.</small>
+      <div id="cardBankTx" hidden>${select('bankTx','Bank debit already recorded',[['','Record a new bank debit']],'')}</div>
+      <div id="cardCardTx" hidden>${select('cardTx','Card credit already recorded',[['','Record a new card credit']],'')}</div>
+    </div>
+    <div id="cardAlertFields" class="stack" hidden>
+      <small>Link the corresponding Gmail alert(s) so they are not recorded again.</small>
+      <div id="cardBankReview" hidden>${select('bankReview','Bank payment alert',[['','None selected']],'')}</div>
+      <div id="cardCardReview" hidden>${select('cardReview','Card payment receipt',[['','None selected']],'')}</div>
+      <div id="cardUnknownReview" hidden>${select('unknownReview','Other payment alert',[['','None selected']],'')}</div>
+    </div>
+    <label class="warn check" id="cardDistinct" hidden><input type="checkbox" name="distinct" disabled> I checked the other entries. This is a separate payment, not a duplicate.</label>
+    <label class="warn check" id="cardOverpay" hidden><input type="checkbox" name="overpay" disabled> This payment creates or increases a credit balance on the card. Confirm the overpayment.</label>
+    <div class="emiBalanceCard"><small>Outstanding after payment</small><strong id="cardAfter" role="status">—</strong><small id="cardBankAfter" role="status"></small></div>
+    <small id="cardPaymentNote" role="status">Card payments reduce the outstanding balance; they do not increase monthly expenses.</small>
+    ${btn(original?'Save payment correction':'Confirm payment')}${review?btn('Back to alerts','reviews','secondary')+erase('dismiss',draft.id,'Dismiss alert'):btn('Cancel','close','secondary')}
+  </form>`,async()=>{
+    const e=$('#cardPaymentForm').elements,c=getAsset(e.card.value),bank=getAsset(e.from.value)
+    if(!c||!bank)throw Error('Select the credit card and paying account.')
+    const amt=Number(e.amount.value),date=e.date.value
+    if(!amt||!date)throw Error('Enter the actual amount paid and payment date.')
+    const reviewIds=[e.bankReview,e.cardReview,e.unknownReview].filter(el=>!el.disabled&&el.value).map(el=>el.value)
+    const match=e.matchId.value&&e.matchId.value!=='new'&&!e.matchId.disabled?e.matchId.value:null
+    if(!e.matchId.disabled&&!e.matchId.value)throw Error('Choose the existing payment or confirm a separate payment.')
+    if(review&&!reviewIds.includes(draft.id))throw Error('Select this alert in the matching alerts, or dismiss it separately if it is incomplete or unrelated.')
+    if(posted&&!match&&![e.bankTx.value,e.cardTx.value].includes(draft.id))throw Error('Select the original entry so its balance effect is not counted twice.')
+    if(posted&&match)throw Error('This entry may be an extra debit or credit. Remove the incorrect ordinary entry only after checking your bank and card, then keep the existing transfer.')
+    if(match&&!reviewIds.length){sheet.close();return notify('Payment already recorded. No new transfer created.')}
+    await save({op:'cardPayment',card:c.id,from:bank.id,amount:amt,date,id:id(),other:id(),
+      ...(original?{editId:original.out.transferId}:match?{matchId:match,reviewIds}:{
+        ...(e.bankTx.value&&!e.bankTx.disabled?{bankTx:e.bankTx.value}:{}),
+        ...(e.cardTx.value&&!e.cardTx.disabled?{cardTx:e.cardTx.value}:{}),...(reviewIds.length?{reviewIds}:{})}),
+      ...(e.distinct.checked&&!e.distinct.disabled?{distinct:true}:{}),...(e.overpay.checked&&!e.overpay.disabled?{overpay:true}:{})})
+  })
+  const form=$('#cardPaymentForm'),e=form.elements
+  let prevCard='',automatic=true
+  e.card.required=e.from.required=true
+  function setOptions(control,items,preferred=''){
+    const prior=control.value
+    const chosen=items.some(([v])=>v===prior)&&prior?prior:items.some(([v])=>v===preferred)?preferred:''
+    control.innerHTML=options(items,chosen)
+  }
+  const reviewSide=t=>cardPaymentReviewSide(s.data,t)
+  function show(id,control,visible){
+    $('#'+id).hidden=!visible;control.disabled=!visible
+  }
+  function refresh({reset=true,cardChanged=false}={}){
+    const c=getAsset(e.card.value)
+    const date=e.date.value
+    if(!c){
+      e.from.innerHTML=options([['','Select card first']],'')
+      $('#cardCurrent').textContent='';$('#cardAfter').textContent='—'
+      for(const [control,field] of [['matchId','cardExistingField'],['bankTx','cardBankTx'],['cardTx','cardCardTx'],['bankReview','cardBankReview'],['cardReview','cardCardReview'],['unknownReview','cardUnknownReview']])show(field,e[control],false)
+      $('#cardCandidates').hidden=$('#cardAlertFields').hidden=true
+      $('#cardDistinct').hidden=$('#cardOverpay').hidden=true;e.distinct.disabled=e.overpay.disabled=true
+      $('#cardBankAfter').textContent=''
+      return
+    }
+    const current=balance(s.data,c),statement=cardStatement(s.data,c,today())
+    if(cardChanged&&c.id!==prevCard&&!draft.amount&&!original)e.amount.value=suggested(c)||''
+    const historicalPayingIds=new Set((!original&&Number(e.amount.value)>0&&date?cardPaymentCandidates(s.data,c,date,Number(e.amount.value)).transfers:[]).map(t=>t.assetId))
+    const accounts=s.data.assets.filter(b=>(isPayingAccount(b)||b.id===original?.bank.id||(b.inactive&&historicalPayingIds.has(b.id)))&&b.currency===c.currency&&['Bank','Cash'].includes(b.kind))
+    const prior=e.from.value
+    const preferredAccount=accounts.some(b=>b.id===prior)&&!cardChanged?prior:cardPayer(c,preferred)
+    e.from.innerHTML=options([['','Choose bank or cash account'],...accounts.map(b=>[b.id,b.name+(b.inactive?' · inactive (existing payments only)':'')])],original&&c.id===original.card.id&&cardChanged?original.bank.id:preferredAccount)
+    const bank=getAsset(e.from.value),paid=Number(e.amount.value)
+    $('#cardCurrent').textContent='Current outstanding · '+cardMoney(current,c)+(statement?' · Statement remaining '+cardMoney(statement.remaining,c):'')
+    let candidates=paid>0&&date?cardPaymentCandidates(s.data,c,date,paid,bank?.id):{bankTx:[],cardTx:[],reviews:[],transfers:[]}
+    const pairs=(original?[]:candidates.transfers).map(t=>[t.transferId,'Already recorded · '+label(t)])
+    const linkedHint=(draft.source||review)&&pairs.length===1&&candidates.transfers[0].date===date?pairs[0][0]:''
+    setOptions(e.matchId,[['','Choose how to record this payment'],...pairs,['new','Record a separate payment']],pairs.length?linkedHint:'new')
+    if(!pairs.length)e.matchId.value='new'
+    show('cardExistingField',e.matchId,!original&&pairs.length>0)
+    const match=!e.matchId.disabled&&e.matchId.value&&e.matchId.value!=='new'
+    if(match){
+      const pair=cardPair(e.matchId.value)
+      if(pair&&pair.card.id===c.id&&accounts.some(b=>b.id===pair.bank.id)&&e.from.value!==pair.bank.id){
+        e.from.value=pair.bank.id
+        candidates=cardPaymentCandidates(s.data,c,date,paid,pair.bank.id)
+      }
+    }
+    function defaultPosted(list){return posted&&list.some(t=>t.id===draft.id)?draft.id:''}
+    setOptions(e.bankTx,[['','Record new bank debit'],...candidates.bankTx.map(t=>[t.id,label(t)])],defaultPosted(candidates.bankTx))
+    setOptions(e.cardTx,[['','Record new card credit'],...candidates.cardTx.map(t=>[t.id,label(t)])],defaultPosted(candidates.cardTx))
+    show('cardBankTx',e.bankTx,!original&&!match&&candidates.bankTx.length>0)
+    show('cardCardTx',e.cardTx,!original&&!match&&candidates.cardTx.length>0)
+    $('#cardCandidates').hidden=e.bankTx.disabled&&e.cardTx.disabled
+    for(const [side,name,field] of [['bank','bankReview','cardBankReview'],['card','cardReview','cardCardReview'],['unknown','unknownReview','cardUnknownReview']]){
+      const list=original?[]:candidates.reviews.filter(t=>reviewSide(t)===side)
+      const exact=list.filter(t=>t.date===date&&t.cardPaymentSide)
+      const preferredReview=review&&list.some(t=>t.id===draft.id)?draft.id:automatic&&side!=='unknown'&&exact.length===1?exact[0].id:''
+      setOptions(e[name],[['','None selected'],...list.map(t=>[t.id,label(t)])],preferredReview)
+      show(field,e[name],list.length>0)
+    }
+    if(e.unknownReview.value&&!e.unknownReview.disabled){
+      // An ambiguous alert cannot stand for a third side of the same payment.
+      if(e.bankReview.value||e.cardReview.value){
+        if(review&&e.unknownReview.value===draft.id){e.bankReview.value='';e.cardReview.value=''}
+        else e.unknownReview.value=''
+      }
+    }
+    $('#cardAlertFields').hidden=e.bankReview.disabled&&e.cardReview.disabled&&e.unknownReview.disabled
+    const selectedReviews=[e.bankReview,e.cardReview,e.unknownReview].filter(el=>!el.disabled&&el.value).map(el=>el.value)
+    const reuseBank=!e.bankTx.disabled&&e.bankTx.value,reuseCard=!e.cardTx.disabled&&e.cardTx.value
+    const unchanged=original&&original.out.date===date&&original.out.amount===paid&&original.bank.id===e.from.value&&original.card.id===c.id
+    const coverage=!match&&!unchanged&&(candidates.transfers.some(t=>t.transferId!==original?.out.transferId)||candidates.bankTx.some(t=>t.id!==reuseBank)||candidates.cardTx.some(t=>t.id!==reuseCard)||candidates.reviews.some(t=>!selectedReviews.includes(t.id)))
+    $('#cardDistinct').hidden=!coverage;e.distinct.disabled=!coverage;e.distinct.required=!!coverage
+    if(reset)e.distinct.checked=false
+    const alreadyCardPosted=!!reuseCard&&candidates.cardTx.some(t=>t.id===reuseCard&&t.assetId===c.id)
+    const before=current+(original?.card.id===c.id?original.incoming.amount:0)
+    const after=match?current:Math.round((before-(alreadyCardPosted?0:paid))*100)/100
+    const increaseCredit=Number.isFinite(after)&&after<Math.min(0,current)
+    $('#cardOverpay').hidden=!increaseCredit;e.overpay.disabled=!increaseCredit;e.overpay.required=increaseCredit
+    if(reset)e.overpay.checked=false
+    $('#cardAfter').textContent=Number.isFinite(after)?after<0?cardMoney(-after,c)+' card credit':cardMoney(after,c):'—'
+    const b=getAsset(e.from.value)
+    const alreadyBankPosted=!!reuseBank&&candidates.bankTx.some(t=>t.id===reuseBank&&t.assetId===b?.id)
+    const bankAfter=b?(balance(s.data,b)+(original?.bank.id===b.id?original.out.amount:0)-(match||alreadyBankPosted?0:paid)):null
+    $('#cardBankAfter').textContent=b&&Number.isFinite(bankAfter)?b.name+' balance after · '+cardMoney(bankAfter,b):''
+    const submit=form.querySelector('button[type="submit"]')
+    submit.textContent=original?'Save payment correction':match?(selectedReviews.length?'Match existing payment':'Already recorded · done'):'Confirm payment'
+    $('#cardPaymentNote').textContent=match?'Already recorded. Matching alerts are linked without another bank debit or card credit.':reuseBank||reuseCard?'Existing entries are reclassified as one transfer; duplicate balance effects are avoided.':'Recorded as a transfer; monthly income and expenses do not change.'
+    prevCard=c.id;automatic=false
+  }
+  e.card.onchange=()=>refresh({cardChanged:true})
+  e.from.onchange=()=>refresh()
+  e.amount.oninput=e.date.onchange=()=>refresh()
+  for(const k of ['matchId','bankTx','cardTx','bankReview','cardReview','unknownReview'])e[k].onchange=()=>refresh({reset:true})
+  refresh({cardChanged:true})
+}
+
 function emiForm(a,historyDue){
   const history=historyDue?(a?.emi?.history||[]).find(h=>h.due===historyDue&&!h.transactionId):null
   if(!a?.emi||(historyDue?!history:!a.emi.due||!a.value||a.emi.due>today()))throw Error('Refresh the EMI schedule and history.')
@@ -592,6 +836,7 @@ async function addCategory(){
 function entryForm(t={},review=false){
   if(!review&&(t?.emiLoanId||t?.emiDue))return modal('EMI expense',emiDetailsBody(s.data,t))
   const editing=!!t.id&&!review,code=t.currency||s.currency,kind=t.type||'expense'
+  if(!editing&&t.cardPaymentSide)return cardPaymentForm(null,{draft:t,review})
   const account=initialAccount(s.data,t,editing)
   const key=editing?t.id:id()
   const date=t.date||today()
@@ -601,11 +846,15 @@ function entryForm(t={},review=false){
   if(emiDuplicateMatches(s.data,{...t,date,assetId:account||null}).length)warnings.push('This may duplicate a confirmed EMI expense. If it is the same payment, do not save it again.')
   if(t.last4&&!account)warnings.push('No unique match for ••'+t.last4+'. Choose an account or save to cash flow only.')
   else if(t.assetId&&!account)warnings.push('The linked account is unavailable. Check the currency and select an active account.')
+  const cardDuplicate=cardPaymentDuplicateMatches(s.data,{...t,date,assetId:account||null}).length>0
+  if(cardDuplicate)warnings.push('This may duplicate a recorded card repayment. Match the credit card payment instead of recording it again.')
+  const matchCardPossible=!!t.source&&!!t.amount&&(!account||(['Bank','Cash'].includes(getAsset(account)?.kind)&&kind==='expense')||(getAsset(account)?.kind==='Credit card'&&kind==='income'))
   const itemType=t.type||(!t.source?'expense':'')
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
+    ${matchCardPossible?'<button type="button" class="secondary" id="matchCardPayment">Match credit card payment</button>':''}
     <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
-      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id)||(!editing||t.assetId)&&['investment','redemption'].includes(r.id)&&(!editing||(t.type==='expense'?r.id==='investment':r.id==='redemption')))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name])],itemType)}
+      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id)||(!editing||t.assetId)&&['investment','redemption'].includes(r.id)&&(!editing||(t.type==='expense'?r.id==='investment':r.id==='redemption')))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name]),...(!editing?[['cardPayment','Pay credit card']]:[])],itemType)}
       <div class="pair entryAmount">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
       <div class="entryAccount">
         ${select('assetId','Account',entryAccounts(s.data,editing?account:null),account)}
@@ -638,19 +887,27 @@ function entryForm(t={},review=false){
       const warnings=warningsFor(s.data,item,reportedBalance)
       if(t.amount&&t.currency&&t.currency!==item.currency)warnings.push('Currency changed from '+t.currency+' to '+item.currency+'. Verify the amount in '+item.currency+'.')
       const emiDuplicate=emiDuplicateMatches(s.data,item).length>0
-      if(warnings.length&&!f.confirm||emiDuplicate&&!f.distinctEmi){
+      const cardDuplicate=cardPaymentDuplicateMatches(s.data,item).length>0
+      if(warnings.length&&!f.confirm||emiDuplicate&&!f.distinctEmi||cardDuplicate&&!f.distinctCard){
         const el=$('#confirm')
         el.innerHTML=warnings.map(esc).join('<br>')+'<label class="check"><input type="checkbox" name="confirm" required> I checked the details. Save anyway.</label>'+
-          (emiDuplicate?'<label class="check"><input type="checkbox" name="distinctEmi" required> This is a different payment from the confirmed EMI, not the same debit. '+(review?'Dismiss this alert instead if it duplicates the EMI.':'Cancel if this is the same EMI.')+'</label>':'')
+          (emiDuplicate?'<label class="check"><input type="checkbox" name="distinctEmi" required> This is a different payment from the confirmed EMI, not the same debit. '+(review?'Dismiss this alert instead if it duplicates the EMI.':'Cancel if this is the same EMI.')+'</label>':'')+
+          (cardDuplicate?'<label class="check"><input type="checkbox" name="distinctCard" required> This is not the same card repayment. I checked it is a separate income or expense.</label>':'')
         el.hidden=false;el.scrollIntoView({block:'nearest'});el.querySelector('input')?.focus({preventScroll:true});return
       }
-      await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance,...(f.distinctEmi?{distinctEmi:true}:{})})
+      await save({op:'transaction',item,confirmed:!!f.confirm,reviewId:review?t.id:null,reportedBalance,...(f.distinctEmi?{distinctEmi:true}:{}),...(f.distinctCard?{distinctCard:true}:{})})
     })
   const form=$('#entryForm')
   bindEntry(form,s.data,t,editing,account)
   form.elements.type.required=true
+  const matchCard=()=>{
+    const f=Object.fromEntries(new FormData(form))
+    cardPaymentForm(null,{draft:{...t,amount:Number(f.amount)||t.amount,date:f.date,currency:f.currency,assetId:f.assetId||t.assetId},review,posted:editing})
+  }
+  if($('#matchCardPayment'))$('#matchCardPayment').onclick=()=>run(matchCard)
   form.elements.type.onchange=()=>{
     const kind=form.elements.type.value
+    if(kind==='cardPayment')return matchCard()
     if(!['investment','redemption'].includes(kind))return
     const f=Object.fromEntries(new FormData(form))
     investmentPicker(editing?t:{...t,title:f.title,amount:Number(f.amount)||null,date:f.date,currency:f.currency,assetId:f.assetId||null},review,kind==='redemption')
@@ -771,7 +1028,7 @@ function gmailForm(){
 }
 function reviewList(){
   const n=s.data.reviews.length
-  modal('Gmail alerts',n?`<div class="stack"><small>${n} pending ${n===1?'alert':'alerts'}. Review each payment before saving or dismissing it.</small>${s.data.reviews.map(r=>`<button data-act="review" data-id="${esc(r.id)}" class="row"><span class="grow"><b>${esc(r.title||'Bank alert')}</b><small>${esc(r.date||'Confirm date')}</small></span><strong>${r.amount&&!s.mask?esc(r.currency)+' '+money(r.amount,r.currency):'Review'}</strong>${icon('right')}</button>`).join('')}${btn('Done','close','secondary')}</div>`:'<p>You’re all caught up. There are no pending bank alerts.</p>'+btn('Done','close','primary'))
+  modal('Gmail alerts',n?`<div class="stack"><small>${n} pending ${n===1?'alert':'alerts'}. Review each payment before saving or dismissing it.</small>${s.data.reviews.map(r=>`<button data-act="review" data-id="${esc(r.id)}" class="row"><span class="grow"><b>${esc(r.title||'Bank alert')}</b><small>${esc(r.date||'Confirm date')}${r.cardPaymentSide?' · Card payment':''}</small></span><strong>${r.amount&&!s.mask?esc(r.currency)+' '+money(r.amount,r.currency):'Review'}</strong>${icon('right')}</button>`).join('')}${btn('Done','close','secondary')}</div>`:'<p>You’re all caught up. There are no pending bank alerts.</p>'+btn('Done','close','primary'))
 }
 async function install(){
   if(installEvent){await installEvent.prompt();installEvent=null;return}
@@ -866,6 +1123,10 @@ async function click(b){
       if(key&&!t)throw Error('This entry is no longer available. Refresh to see the latest transactions.')
       entryForm(t);break
     }
+    case 'payCard':cardPaymentForm(key?getAsset(key):null);break
+    case 'cardSettings':cardSettingsForm(getAsset(key));break
+    case 'editCardPayment':cardPaymentForm(null,{editId:key});break
+    case 'removeCardPayment':if(confirm('Remove this card repayment? Both the bank debit and card credit will be reversed.'))await save({op:'removeCardPayment',id:key});break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
     case 'emiExpense':emiForm(s.data.assets.find(a=>a.id===key),b.dataset.due);break
     case 'emiDetails':{
@@ -936,7 +1197,11 @@ async function click(b){
     case 'undoSip':if(confirm('Restore the original expense without changing the bank balance?'))await save({op:'undoSip',id:key});break
     case 'showTransfer':{
       const x=s.data.transactions.find(t=>t.id===key)
-      modal('Transfer',s.data.transactions.filter(t=>t.transferId===x.transferId).map(t=>'<p>'+esc(t.title)+' · '+t.date+' · '+t.currency+' '+money(t.amount,t.currency)+'</p>').join(''));break
+      if(!x?.transferId)throw Error('Refresh to see the latest transfer.')
+      const pair=cardPair(x.id)
+      modal(pair?'Credit card payment':'Transfer',s.data.transactions.filter(t=>t.transferId===x.transferId).map(t=>'<p>'+esc(t.title)+' · '+t.date+' · '+t.currency+' '+money(t.amount,t.currency)+'</p>').join('')+
+        (pair?`<small>One linked bank debit and card credit; not income or expense.</small><button type="button" class="primary" data-act="editCardPayment" data-id="${esc(pair.out.transferId)}">Edit payment</button>${erase('removeCardPayment',pair.out.transferId,'Remove payment')}`:''))
+      break
     }
     case 'useSenders':{
       const box=inside.querySelector('textarea[name="senders"]')
@@ -977,7 +1242,7 @@ document.addEventListener('input',e=>{
   if(el.name==='number'&&el.form?.elements.last4&&/\d{4}$/.test(el.value))el.form.elements.last4.value=el.value.slice(-4)
   if(el.id==='search'){s.q=el.value;$('#results').innerHTML=rows(s,filtered(s))}
   if(el.form?.id==='assetForm'&&el.name==='value')assetHint()
-  if(el.form?.id==='entryForm'&&!['confirm','distinctEmi'].includes(el.name)){
+  if(el.form?.id==='entryForm'&&!['confirm','distinctEmi','distinctCard'].includes(el.name)){
     $('#confirm').replaceChildren();$('#confirm').hidden=true
   }
 })
@@ -1159,6 +1424,7 @@ function bankForm(kind,a){
   const digits='maxlength="4" inputmode="numeric" pattern="[0-9]{4}"'
   const day='type="number" min="1" max="31"'
   modal((a?'Edit ':'Add ')+(bank?'bank account':'credit card'),`<form autocomplete="off">${masterBack(kind)}
+    ${!bank&&a?`<div class="pair"><button type="button" class="secondary" data-act="payCard" data-id="${esc(a.id)}">Pay credit card</button><button type="button" class="secondary" data-act="cardSettings" data-id="${esc(a.id)}">Billing & payment dates</button></div>`:''}
     ${input('name',bank?'Account nickname':'Card nickname',a?.name,'required maxlength="120"')}
     ${input('bank','Bank name',b.bank)}${input('holder','Account holder',b.holder)}
     ${bank?select('accountType','Account type',['','Savings','Current','NRE','NRO','Salary','Other'],b.accountType):''}
@@ -1169,7 +1435,7 @@ function bankForm(kind,a){
       ${input('number','Account number',b.number,'maxlength="40"')}${input('iban','IBAN',b.iban)}${input('ifsc','IFSC',b.ifsc)}`:''}
     ${input('last4',bank?'Account last 4 digits':'Card last 4 digits',a?.last4,digits)}
     ${bank?input('debitLast4','Debit card last 4 digits',a?.debitLast4,digits):
-      input('limit','Credit limit',b.limit,amount.replace('required','')+' min="0"')+'<div class="pair">'+input('billing','Billing day',b.billing,day)+input('payment','Payment due day',b.payment,day)+'</div>'}
+      input('limit','Credit limit',b.limit,amount.replace('required','')+' min="0"')+'<div class="pair">'+input('billing','Monthly billing date (day)',b.billing,day)+input('payment','Monthly payment date (day)',b.payment,day)+'</div>'}
     ${input('value',bank?'Opening balance':'Opening amount owed',a?.value??0,amount)}
     ${a?`<small>Current ${bank?'balance':'amount owed'} · ${a.currency} ${s.mask?'••••':money(balance(s.data,a),a.currency)}</small>
     ${input('current','Reconcile to statement balance (optional)','',amount.replace('required',''))}
@@ -1209,7 +1475,12 @@ function transferForm(){
   const list=[['','Select account'],...s.data.assets.filter(a=>!a.inactive&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+' · '+a.currency])]
   modal('Transfer',`<form><small>Between accounts of the same currency. Both sides are recorded together and excluded from income and expenses.</small>
     ${select('from','From',list)}${select('to','To',list)}${input('amount','Amount','',amount+' min="0.01"')}${input('date','Date',today(),'type="date" required')}${btn('Record transfer')}</form>`,
-    f=>save({...f,op:'transfer',id:id(),other:id(),amount:Number(f.amount)}))
+    async f=>{
+      const from=getAsset(f.from),to=getAsset(f.to)
+      if(isPayingAccount(from)&&to?.kind==='Credit card'&&from.currency===to.currency)
+        return cardPaymentForm(to,{from:from.id,draft:{amount:Number(f.amount),date:f.date,currency:to.currency}})
+      return save({...f,op:'transfer',id:id(),other:id(),amount:Number(f.amount)})
+    })
 }
 
 function sipReview(){

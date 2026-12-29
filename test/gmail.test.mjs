@@ -420,3 +420,53 @@ test('verified debit card purchases link to the associated bank account',()=>{
  assert.equal(ingest(data,conn,message()),'posted')
  assert.equal(data.transactions[0].assetId,'first')
 })
+
+test('explicit bank and card payment alerts are always routed to payment review, even with auto import enabled',()=>{
+  const bank={id:randomUUID(),kind:'Bank',last4:'1234',currency:'AED',name:'Bank',value:5000}
+  const card={id:randomUUID(),kind:'Credit card',last4:'9876',currency:'AED',name:'Card',value:3000}
+  const collision={...bank,id:randomUUID(),last4:'9876',name:'Other bank'}
+  const data={...emptyState(),assets:[bank,card,collision]}
+  const debit=message('payment-debit',part('AED 500 debited from your account ending 1234 towards your credit card ending 9876 on 20-DEC-2026.'));
+  const receipt=message('payment-card',part('Payment of AED 500 received towards your credit card ending 9876 on 20-DEC-2026.'))
+  assert.equal(ingest(data,conn,debit),'review')
+  assert.equal(data.reviews[0].cardPaymentSide,'bank')
+  assert.equal(data.reviews[0].assetId,bank.id)
+  assert.equal(data.reviews[0].cardPaymentCardLast4,'9876')
+  assert.equal(ingest(data,conn,receipt),'review')
+  assert.equal(data.reviews[0].cardPaymentSide,'card')
+  assert.equal(data.reviews[0].assetId,card.id)
+  const subjectOnly=message('payment-subject',part('AED 520 debited from your account ending 1234 on 20-DEC-2026.'))
+  subjectOnly.payload.headers.push({name:'Subject',value:'Credit card payment AED 520 completed'})
+  assert.equal(ingest(data,conn,subjectOnly),'review')
+  assert.equal(data.reviews[0].cardPaymentSide,'bank')
+  assert.equal(data.reviews[0].amount,520)
+  assert.equal(data.reviews[0].assetId,bank.id)
+  assert.equal(ingest(data,conn,receipt),'skipped')
+  assert.equal(data.transactions.length,0)
+  assert.equal(balance(data,bank),5000)
+  assert.equal(balance(data,card),3000)
+  assert.equal(data.reviews.length,3)
+})
+
+test('generic later bank debit and card receipt matching an already booked repayment cannot auto-post twice',()=>{
+  const bank={id:randomUUID(),kind:'Bank',last4:'1234',currency:'AED',name:'Bank',value:5000}
+  const card={id:randomUUID(),kind:'Credit card',last4:'9876',currency:'AED',name:'Card',value:3000}
+  const other={...bank,id:randomUUID(),last4:'5678',name:'Other bank'}
+  const transferId=randomUUID()
+  const data=apply({...emptyState(),assets:[bank,card,other]},{op:'transfer',from:bank.id,to:card.id,amount:500,date:'2026-12-19',id:transferId,other:randomUUID()})
+  assert.equal(balance(data,bank),4500)
+  assert.equal(balance(data,card),2500)
+  for (const msg of [
+    message('later-debit',part('AED 500 debited from account ending 1234 on 20-DEC-2026.')),
+    message('later-receipt',part('AED 500 credited to account ending 9876 on 20-DEC-2026.')),
+    message('same-day-unidentified',part('AED 500 debited from account ending 9999 on 19-DEC-2026.'))
+  ]) {
+    assert.equal(ingest(data,conn,msg),'review')
+    assert.match(data.reviews[0].warnings.join(' '),/card.*(?:payment|repayment)/i)
+    assert.equal(data.transactions.length,2)
+    assert.equal(balance(data,bank),4500)
+    assert.equal(balance(data,card),2500)
+  }
+  assert.equal(ingest(data,conn,message('unrelated-debit',part('AED 500 debited from account ending 5678 on 18-DEC-2026.'))),'posted')
+  assert.equal(balance(data,other),4500)
+})

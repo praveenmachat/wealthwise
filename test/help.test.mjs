@@ -33,3 +33,13 @@ test('help explains the safer EMI entry and global balance privacy control',()=>
   const mask=searchGuide('Hide or show balances')[0]
   assert.match(mask.steps.join(' '),/top bar of Dashboard, Assets or Income & expenses/)
 })
+
+test('credit card guide separates recurring dates, actual statements and reconciled payments',()=>{
+  const setup=searchGuide('Add or edit a credit card')[0]
+  assert.match(setup.steps.join(' '),/recurring billing day.*recurring payment day.*actual statement date/)
+  const payment=searchGuide('Record a credit card purchase or payment')[0]
+  assert.match(payment.steps.join(' '),/Pay card/)
+  assert.match(payment.steps.join(' '),/previously recorded debit or credit/)
+  assert.match(payment.steps.join(' '),/Payment history/)
+  assert.match(payment.note,/another expense would count the purchase twice/)
+})

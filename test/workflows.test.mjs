@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {parseHTML} from 'linkedom'
-import {apply,emptyState,currencies,balance} from '../web/ledger.mjs'
+import {apply,emptyState,currencies,balance,cardStatement,totals} from '../web/ledger.mjs'
 
 // Exercise the actual delegated frontend handlers on a synthetic DOM and
 // ledger. No external APIs, account data or browser automation are required.
-test('dialog focus, safe manual and one-tap automatic EMI confirmation, and the Gmail queue work with synthetic records', async t=>{
+test('dialog focus, EMI, credit card payments and Gmail reconciliation work with synthetic records', async t=>{
   const {window,document}=parseHTML(await readFile(new URL('../web/index.html',import.meta.url),'utf8'))
   const restore=[]
   const expose=(key,value)=>{
@@ -43,13 +43,14 @@ test('dialog focus, safe manual and one-tap automatic EMI confirmation, and the 
   const storage=()=>({getItem:()=>null,setItem(){},removeItem(){}})
   const id=()=>crypto.randomUUID()
   const bank={id:id(),kind:'Bank',currency:'AED',name:'Test checking',value:1000}
+  const card={id:id(),kind:'Credit card',currency:'AED',name:'Test credit card',last4:'9876',value:400}
   const loan={id:id(),kind:'Loan',currency:'AED',name:'Test loan',value:300.22,emi:{day:29,left:3,due:'2025-01-29',amount:100}}
   const scheduled={id:id(),kind:'Loan',currency:'AED',name:'Fixed schedule',value:450,emi:{day:29,left:3,due:'2025-01-29',amount:150,balanceMode:'scheduled',account:bank.id}}
   const importedLoan={id:id(),kind:'Loan',currency:'AED',name:'Imported loan',value:150,emi:{day:29,left:3,due:'2025-01-29',amount:50,balanceMode:'scheduled',account:bank.id}}
   const imported={id:id(),type:'expense',title:'Imported debit',category:'Bills',currency:'AED',amount:50,date:'2025-01-29',assetId:bank.id,source:'sms'}
   const alert=(title)=>({id:id(),title,type:'expense',category:'Bills',amount:20,date:'2025-01-30',currency:'AED',source:'gmail'})
   const reviews=[alert('First alert'),alert('Second alert')]
-  let data={...emptyState(),assets:[loan,scheduled,importedLoan,bank],transactions:[imported],reviews},revision=1
+  let data={...emptyState(),assets:[loan,scheduled,importedLoan,bank,card],transactions:[imported],reviews},revision=1
   const accountId=id()
   // Suppress long-lived timers and browser globals for this isolated test file.
   const timers=[]
@@ -176,4 +177,110 @@ test('dialog focus, safe manual and one-tap automatic EMI confirmation, and the 
   await click('[data-act="dismiss"]')
   assert.equal(data.reviews.length,0)
   assert.match($('#inside').textContent,/all caught up/)
+  // Card settings: the recurring billing & payment dates are stable, and
+  // actual billed amount is an optional, separately tracked statement.
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="cardSettings"][data-id="'+card.id+'"]')
+  assert.equal($('#heading').textContent,'Edit credit card')
+  const settings=$('#cardSettings'),se=settings.elements
+  se.billing.value='15';se.payment.value='5';se.track.checked=true;se.track.onchange()
+  assert.ok(se.statementDate.value);assert.ok(se.statementDue.value)
+  // Use dated figures relative to today's Dubai date; no external dates.
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
+  se.statementDate.value='2025-01-01';se.statementDue.value='2025-01-05'
+  se.statementAmount.value='200';se.statementMinimum.value='20';se.account.value=bank.id
+  const submitForm=async form=>{
+    const e=new window.Event('submit',{bubbles:true,cancelable:true})
+    e.submitter=form.querySelector('button[type="submit"]');form.dispatchEvent(e);await tick();await tick()
+  }
+  await submitForm(settings)
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  let currentCard=data.assets.find(a=>a.id===card.id)
+  assert.equal(currentCard.info.billing,15);assert.equal(currentCard.info.payment,5)
+  assert.equal(cardStatement(data,currentCard,today).remaining,200)
+  assert.equal(currentCard.payingAccount,bank.id)
+
+  // The statement amount and paying bank are defaulted, with a live
+  // outstanding preview for a smaller, partial payment.
+  await click('[data-act="payCard"][data-id="'+card.id+'"]')
+  let pay=$('#cardPaymentForm'),pe=pay.elements
+  assert.equal(pe.amount.value,'200')
+  assert.equal(pe.from.value,bank.id)
+  pe.amount.value='100';pe.amount.oninput()
+  assert.match($('#cardAfter').textContent,/AED 300\.00/)
+  const month=today.slice(0,7),oldExpense=totals(data,'AED',month).expense
+  await submitForm(pay)
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  currentCard=data.assets.find(a=>a.id===card.id)
+  assert.equal(balance(data,currentCard),300)
+  assert.equal(balance(data,bank),600)
+  assert.equal(cardStatement(data,currentCard,today).remaining,100)
+  assert.equal(totals(data,'AED',month).expense,oldExpense)
+
+  // Correct the payment from its linked history without a second transfer.
+  const incoming=data.transactions.find(t=>t.type==='transferIn'&&t.assetId===card.id)
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="showTransfer"][data-id="'+incoming.id+'"]')
+  await click('[data-act="editCardPayment"]')
+  pay=$('#cardPaymentForm');pe=pay.elements
+  assert.equal(pe.amount.value,'100')
+  pe.amount.value='120';pe.amount.oninput()
+  assert.match($('#cardAfter').textContent,/AED 280\.00/)
+  await submitForm(pay)
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  currentCard=data.assets.find(a=>a.id===card.id)
+  assert.equal(balance(data,currentCard),280)
+  assert.equal(balance(data,bank),580)
+  assert.equal(cardStatement(data,currentCard,today).remaining,80)
+  assert.equal(data.transactions.filter(t=>t.transferId===incoming.transferId).length,2)
+
+  // A later imported receipt matches the existing transfer; no duplicate
+  // bank debit, card credit, or false income is saved.
+  const received={id:id(),type:'income',title:'Card payment received',category:'Other income',amount:120,date:today,currency:'AED',source:'gmail',assetId:card.id,cardPaymentSide:'card',cardPaymentCardLast4:'9876'}
+  data={...data,reviews:[received]}
+  await click('[data-act="refresh"]')
+  await click('nav [data-tab="flow"]')
+  await click('[data-act="reviews"]')
+  await click('[data-act="review"][data-id="'+received.id+'"]')
+  pay=$('#cardPaymentForm');pe=pay.elements
+  assert.equal(pe.matchId.value,incoming.transferId)
+  assert.equal(pe.cardReview.value,received.id)
+  assert.match($('#cardAfter').textContent,/AED 280\.00/)
+  await submitForm(pay)
+  assert.equal(data.reviews.length,0,$('#error')?.textContent)
+  assert.equal(balance(data,card),280)
+  assert.equal(balance(data,bank),580)
+  assert.equal(totals(data,'AED',month).income,0)
+  assert.equal(data.transactions.filter(t=>t.transferId===incoming.transferId).length,2)
+  assert.equal($('#heading').textContent,'Gmail alerts')
+  await click('#sheet [data-act="close"]')
+  await click('[data-act="sms"]')
+  const sms=$('#inside form')
+  sms.elements.message.value='Payment of AED 120 received towards your credit card ending 9876 on '+today+'.'
+  await submitForm(sms)
+  pay=$('#cardPaymentForm');pe=pay.elements
+  assert.equal(pe.matchId.value,incoming.transferId)
+  assert.equal($('#cardAfter').textContent,'AED 280.00')
+  pe.matchId.value='new';pe.matchId.onchange()
+  assert.equal(pe.distinct.required,true)
+  await submitForm(pay) // backend also rejects a duplicate even if HTML validation is bypassed
+  assert.equal(sheet.open,true)
+  assert.match($('#error').textContent,/matching payment|matching.*exists/)
+  assert.equal(balance(data,bank),580)
+  pe.matchId.value=incoming.transferId;pe.matchId.onchange()
+  await submitForm(pay)
+  assert.equal(sheet.open,false)
+  assert.equal(data.transactions.filter(t=>t.transferId===incoming.transferId).length,2)
+
+  // Removal reverses both sides and restores the statement remainder.
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="showTransfer"][data-id="'+incoming.id+'"]')
+  await click('[data-act="removeCardPayment"]')
+  assert.equal(balance(data,card),400)
+  assert.equal(balance(data,bank),700)
+  assert.equal(cardStatement(data,data.assets.find(a=>a.id===card.id),today).remaining,200)
+  assert.equal(totals(data,'AED',month).expense,oldExpense)
+  assert.equal(data.transactions.filter(t=>t.transferId===incoming.transferId).length,0)
+
+
 })

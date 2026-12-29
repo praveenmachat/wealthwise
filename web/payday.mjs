@@ -1,4 +1,4 @@
-import {balance,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment} from './ledger.mjs'
+import {balance,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment,cardStatement} from './ledger.mjs'
 
 export function nextSip(p,date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())){
   if(p.status!=='Active')return null
@@ -96,7 +96,7 @@ const byDate=(a,b)=>(a.due||'9999').localeCompare(b.due||'9999')
 export function upcomingPayments(data,code,today,fx=null){
   const through=isoAfter(today,29),rows=[],cards=[],missing=new Set()
   let total=0
-  function add(kind,a,due,amount,count=1,plan=null){
+  function add(kind,a,due,amount,count=1,plan=null,details={}){
     if(!(amount>0))return
     const {currency,name,id}=a
     let value=amount
@@ -105,7 +105,7 @@ export function upcomingPayments(data,code,today,fx=null){
       value=from>0&&to>0?Math.round(amount*to/from):null
       if(value===null)missing.add(currency)
     }
-    const row={kind,id,name,due,currency,amount:amount/100,value:value===null?null:value/100,plan,count}
+    const row={kind,id,name,due,currency,amount:amount/100,value:value===null?null:value/100,plan,count,...details}
     if(kind==='SIPs'&&!a.sips[plan].due)row.estimated=true
     if(kind==='Cards')cards.push(row)
     else{
@@ -114,18 +114,33 @@ export function upcomingPayments(data,code,today,fx=null){
     }
   }
   scheduledPayments(data,today,through,add,null,true)
-  // A card balance is not necessarily the amount on the next statement.
-  // Keep it separate from dated amounts and never guess an unset due day.
+  // Verified statement amounts are dated obligations. The rest of the
+  // card's ledger balance is not necessarily due yet and must not inflate
+  // the 30-day total. Never roll an unpaid statement's date forward.
   const posted={...data,transactions:data.transactions.filter(t=>t.date<=today)}
   for(const a of data.assets){
     if(a.kind!=='Credit card')continue
-    const day=a.info?.payment
-    let due=null
-    if(Number.isInteger(day)&&day>=1&&day<=31){
-      due=monthlyDate(today,day,0)
-      if(due<today)due=monthlyDate(today,day,1)
+    const debt=Math.max(0,cents(balance(posted,a)))
+    const statement=cardStatement(data,a,today)
+    if(statement){
+      const due=cents(statement.remaining)
+      if(due>0){
+        const details={minimumRemaining:statement.minimumRemaining,statement:true}
+        if(statement.due<=through)add('Card statements',a,statement.due,due,1,null,details)
+        else add('Cards',a,statement.due,due,1,null,{...details,balanceKind:'statementFuture'})
+      }
+      add('Cards',a,null,Math.max(0,debt-due),1,null,{balanceKind:'other'})
+    }else{
+      // A configured billing/payment day is only a projected date until the
+      // user enters the actual statement and its due date.
+      const day=a.info?.payment
+      let due=null
+      if(Number.isInteger(day)&&day>=1&&day<=31){
+        due=monthlyDate(today,day,0)
+        if(due<today)due=monthlyDate(today,day,1)
+      }
+      add('Cards',a,due,debt,1,null,{balanceKind:'unknown',estimated:!!due})
     }
-    add('Cards',a,due,cents(balance(posted,a)))
   }
   return {through,rows:rows.sort(byDate),cards:cards.sort(byDate),missing:[...missing],total:total===null?null:total/100}
 }
@@ -167,8 +182,18 @@ export function projectPayday(data,code,today,fx=null){
     if(a.kind==='Credit card'){
       const debt=cents(balance(posted,a))
       if(!a.inactive||debt>0)included.add(a.id)
-      // Reserve the full positive amount owed once, regardless of statement date.
-      if(debt>0)reserve('Cards',a,null,debt)
+      // Reserve the full positive amount owed once, regardless of statement
+      // date. Display real statement context without counting it a second time.
+      const statement=cardStatement(data,a,today)
+      const due=statement?.remaining>0?statement.due:null
+      const statementCents=statement?cents(statement.remaining):0
+      const reserveAmount=Math.max(debt,statementCents)
+      if(reserveAmount>0){
+        reserve('Cards',a,due,reserveAmount)
+        if(statement){rows.at(-1).statementRemaining=statement.remaining;rows.at(-1).minimumRemaining=statement.minimumRemaining}
+      }
+      if(statementCents>Math.max(0,debt))notes.add('A card statement exceeds its recorded outstanding balance. Verify the statement and linked payments.')
+      if(statementCents>0&&statement.overdue)notes.add('A credit card statement still has an unpaid balance after its due date.')
     }
   }
   scheduledPayments(data,today,through,reserve,notes)

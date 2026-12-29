@@ -144,6 +144,9 @@ export function warningsFor(data, item, reportedBalance = null) {
   if (emiDuplicateMatches(data,item).length) {
     warnings.push('This may duplicate an already recorded EMI payment. Reuse or dismiss it unless this is a separate debit.')
   }
+  if (cardPaymentDuplicateMatches(data,item).length) {
+    warnings.push('This may duplicate an already recorded credit card payment. Reconcile it with the payment or confirm that it is a separate transaction.')
+  }
   if (reportedBalance != null) {
     const reported = cents(reportedBalance)
     const bank = data.assets.find(a => a.kind === 'Bank' && a.id === item.assetId && a.currency === item.currency)
@@ -331,6 +334,7 @@ function assetRecord(data, input, details=false) {
     check(!data.transactions.some(t => t.assetId === id || t.holdingId === id) && !data.reviews.some(t => t.assetId === id),
       'Unlink transactions and review pending alerts before changing this account type or currency.')
   }
+  if(old?.statement)check(kind===old.kind&&code===old.currency,'Clear the card statement before changing its currency or type.')
   if(old?.emi)check(kind===old.kind&&code===old.currency,'Keep the scheduled loan type and currency.')
   const emi=input.emi===undefined?old?.emi:emiSettings(data,input.emi,old?.emi,kind,code,input.value)
   if(old?.sips)check(kind===old.kind&&code===old.currency,'Keep the scheduled fund type and currency.')
@@ -358,7 +362,7 @@ function assetRecord(data, input, details=false) {
   if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType==='sip'||sips?.length),'Keep the tracked SIP fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
   if(!details&&old?.info?.number)check(old.info.number.endsWith(last4),'Update account number in Master Data first.')
-  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(emi?{emi}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(old?.holding&&kind===old.kind&&old.currency===code?{holding:old.holding}:{}), ...(emi?{emi}:{}), ...(kind==='Credit card'&&old?.kind===kind&&old.currency===code?{...(old.statement?{statement:old.statement}:{}),...(old.payingAccount?{payingAccount:old.payingAccount}:{})}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -417,7 +421,7 @@ export function installment(a){
 }
 // EMI principal and its cash debit belong to a single confirmation. An existing
 // debit may be linked once, including an older unlinked cash-flow expense.
-export const emiEligible = t => t?.type==='expense' && !t.emiLoanId && !t.emiDue &&
+export const emiEligible = t => t?.type==='expense' && !t.cardPaymentSide && !t.emiLoanId && !t.emiDue &&
   !t.agreementId && !t.transferId && !t.holdingId && !t.sipDue && !t.reclassified
 const emiLinked = t => !!(t?.emiLoanId || t?.emiDue)
 const emiAccountMatches = (t,account) => !account || !t.assetId || t.assetId===account
@@ -522,6 +526,9 @@ export function apply(data, action) {
   if(action?.op==='master')return master(data,action)
   if(action?.op==='account')return accountDetails(data,action)
   if(action?.op==='transfer')return transfer(data,action)
+  if(action?.op==='cardPayment')return saveCardPayment(data,action)
+  if(action?.op==='removeCardPayment')return removeCardPayment(data,action)
+  if(action?.op==='cardSettings')return cardSettings(data,action)
   if(action?.op==='preference'){
     fields(action,['op','currency'])
     return {...data,preferredCurrency:currency(action.currency)}
@@ -604,11 +611,12 @@ export function apply(data, action) {
     return { ...data, assets: upsert(data.assets, assetRecord(data, action.item)) }
   }
   if (action?.op === 'transaction') {
-    fields(action, ['op', 'item', 'confirmed', 'reviewId', 'reportedBalance', 'distinctEmi'])
+    fields(action, ['op', 'item', 'confirmed', 'reviewId', 'reportedBalance', 'distinctEmi', 'distinctCard'])
     const item = transactionRecord(data, action.item)
     const review = action.reviewId == null ? null : uuid(action.reviewId)
     const reviews = review ? remove(data.reviews, review) : data.reviews
     const pending = review && data.reviews.find(r => r.id === review)
+    check(!pending?.cardPaymentSide,'Record this credit card payment as a linked transfer instead of income or expense.')
     // A balance in the original alert only describes that account and currency.
     const sameAccount = !pending?.assetId || pending.assetId === item.assetId
     const sameCurrency = !pending?.currency || pending.currency === item.currency
@@ -616,6 +624,8 @@ export function apply(data, action) {
     const warnings = warningsFor(data, item, reported)
     check(!emiDuplicateMatches(data,item).length || action.distinctEmi === true,
       'This may duplicate an EMI payment. Explicitly confirm this is a separate debit.')
+    check(!cardPaymentDuplicateMatches(data,item).length || action.distinctCard === true,
+      'This may duplicate a credit card payment. Explicitly confirm that it is a separate transaction.')
     check(!warnings.length || action.confirmed === true, warnings.join(' '))
     return { ...data, reviews, transactions: upsert(data.transactions, item) }
   }
@@ -848,19 +858,219 @@ function transfer(d,f){
   const [a,b]=[f.from,f.to].map(key=>d.assets.find(x=>x.id===uuid(key)&&accounts.includes(x.kind)&&!x.inactive))
   check(a&&b&&a!==b&&a.currency===b.currency,'Choose two different accounts in the same currency.')
   check(validDate(f.date)&&cents(f.amount)>0,'Check transfer amount and date.')
+  if(['Bank','Cash'].includes(a.kind)&&b.kind==='Credit card')return saveCardPayment(d,{op:'cardPayment',card:b.id,from:a.id,amount:f.amount,date:f.date,id:f.id,other:f.other})
   const id=uuid(f.id),other=uuid(f.other)
   check(id!==other&&!d.transactions.some(t=>[id,other].includes(t.id)),'Duplicate transfer.')
   const common={date:f.date,amount:f.amount,currency:a.currency,source:'manual',category:'Transfer',transferId:id}
   return {...d,transactions:[{...common,id,type:'transferOut',assetId:a.id,title:'To '+b.name},{...common,id:other,type:'transferIn',assetId:b.id,title:'From '+a.name},...d.transactions]}
 }
 
+// Credit-card settlement is a paired bank/cash debit and card credit. It is not
+// new spending: purchases are already expenses. Discover older bank-to-card
+// transfer pairs so previous payments remain editable and count toward statements.
+const payerKind = a => ['Bank','Cash'].includes(a?.kind)
+const cardOf = (data,card) => data.assets.find(a=>a.id===(typeof card==='string'?card:card?.id)&&a.kind==='Credit card')
+function cardTransferPairs(data,cardId=''){
+  const assets=new Map(data.assets.map(a=>[a.id,a]))
+  const groups=new Map()
+  for(const t of data.transactions)if(t.transferId){
+    if(!groups.has(t.transferId))groups.set(t.transferId,[])
+    groups.get(t.transferId).push(t)
+  }
+  const pairs=[]
+  for(const [id,group] of groups){
+    if(group.length!==2)continue
+    const out=group.find(t=>t.type==='transferOut'),incoming=group.find(t=>t.type==='transferIn')
+    if(!out||!incoming||out.id===incoming.id||out.amount!==incoming.amount||out.currency!==incoming.currency)continue
+    const from=assets.get(out.assetId),card=assets.get(incoming.assetId)
+    if(!payerKind(from)||card?.kind!=='Credit card'||from.currency!==card.currency||card.currency!==out.currency||cardId&&card.id!==cardId)continue
+    pairs.push({id,out,incoming,from,card})
+  }
+  return pairs
+}
+const closePaymentDate=(a,b)=>validDate(a)&&validDate(b)&&Math.abs(Date.parse(a)-Date.parse(b))<=7*86400000
+const samePayment=(t,date,amount,code)=>t.currency===code&&t.amount===amount&&Number.isFinite(amount)&&amount>0&&closePaymentDate(t.date,date)
+const ordinaryPayment=t=>!t.transferId&&!emiLinked(t)&&!t.agreementId&&!t.holdingId&&!t.reclassified&&!t.sipDue
+// A known hint must identify the selected account. Keep unmatched last-four
+// digits for review rather than allowing a payment to be attached to another card.
+function cardHintMatches(t,card,from){
+  return (!t.cardPaymentCardLast4||card.last4===t.cardPaymentCardLast4)&&
+    (!t.cardPaymentBankLast4||!from||[from.last4,from.debitLast4].includes(t.cardPaymentBankLast4))
+}
+export function cardPaymentReviewSide(data,t){
+  const a=data.assets.find(a=>a.id===t.assetId)
+  const side=t.cardPaymentSide
+  const inferred=a?.kind==='Credit card'?'card':payerKind(a)?'bank':t.type==='income'?'card':t.type==='expense'?'bank':'unknown'
+  return side==='bank'||side==='card'?side:inferred
+}
+function possibleCardReview(data,t,card,from){
+  const side=cardPaymentReviewSide(data,t)
+  if(!cardHintMatches(t,card,from))return false
+  // Reject conflicting known directions, or a linked account of the wrong kind.
+  if(side==='bank')return t.type!=='income'&&(!t.assetId||(from?t.assetId===from.id:data.assets.some(a=>a.id===t.assetId&&payerKind(a)&&!a.inactive&&a.currency===card.currency)))
+  if(side==='card')return t.type!=='expense'&&(!t.assetId||t.assetId===card.id)
+  return t.cardPaymentSide==='unknown'&&!t.assetId
+}
+export function cardPaymentCandidates(data,cardInput,date,amount,fromInput=''){
+  const card=cardOf(data,cardInput)
+  const from=data.assets.find(a=>a.id===(typeof fromInput==='string'?fromInput:fromInput?.id))
+  if(!card||fromInput&&(!from||!payerKind(from)||from.currency!==card.currency)||!validDate(date)||!(amount>0))
+    return {bankTx:[],cardTx:[],reviews:[],transfers:[]}
+  const near=t=>t.date<=dubaiToday()&&samePayment(t,date,amount,card.currency)
+  const bankTx=data.transactions.filter(t=>t.type==='expense'&&ordinaryPayment(t)&&near(t)&&
+    (!t.assetId||(from?t.assetId===from.id:data.assets.some(a=>a.id===t.assetId&&payerKind(a)&&!a.inactive&&a.currency===card.currency))))
+  const cardTx=data.transactions.filter(t=>t.type==='income'&&ordinaryPayment(t)&&near(t)&&(!t.assetId||t.assetId===card.id))
+  const reviews=data.reviews.filter(t=>near(t)&&possibleCardReview(data,t,card,from))
+  // A repayment to this card is a potential duplicate even from another
+  // account; the user may have selected the wrong bank on this attempt.
+  const transfers=cardTransferPairs(data,card.id).filter(p=>p.out.amount===amount&&(near(p.out)||near(p.incoming))).map(p=>p.out)
+  return {bankTx,cardTx,reviews,transfers}
+}
+export function cardPaymentDuplicateMatches(data,item){
+  if(!item||!['expense','income'].includes(item.type)&&!item.cardPaymentSide||!validDate(item.date)||!(item.amount>0))return []
+  return cardTransferPairs(data).flatMap(p=>{
+    const side=item.cardPaymentSide==='bank'?'bank':item.cardPaymentSide==='card'?'card':
+      item.type==='expense'?'bank':item.type==='income'?'card':'unknown'
+    // An unlinked ordinary alert of the exact same date/amount may still
+    // duplicate spending even without affecting the account balance. Warn on
+    // exact date only in this case, never link it automatically.
+    const uncertain=!item.assetId&&!item.cardPaymentSide
+    if(!cardHintMatches(item,p.card,p.from))return []
+    return [side==='bank'||side==='unknown'?p.out:null,side==='card'||side==='unknown'?p.incoming:null].filter(t=>
+      t&&t.id!==item.id&&(!item.assetId||item.assetId===t.assetId)&&(!uncertain||t.date===item.date)&&samePayment(t,item.date,item.amount,item.currency))
+  })
+}
+
+// Only actual payment pairs posted after the statement date reduce the
+// statement amount; later purchases do not. Payments dated on the statement
+// date are deliberately not counted: their ordering versus issuance is unknown.
+export function cardStatement(data,cardInput,today=dubaiToday()){
+  const card=cardOf(data,cardInput),s=card?.statement
+  if(!s||!validDate(s.date)||!validDate(s.due))return null
+  let paid=0
+  for(const p of cardTransferPairs(data,card.id))if(p.incoming.date>s.date&&p.incoming.date<=today)paid=add(paid,cents(p.incoming.amount))
+  const remaining=Math.max(0,cents(s.amount)-paid)/100
+  const minimumRemaining=s.minimum==null?null:Math.max(0,cents(s.minimum)-paid)/100
+  return {...s,paid:paid/100,remaining,minimumRemaining,overdue:s.due<today&&remaining>0,
+    minimumOverdue:s.due<today&&minimumRemaining!=null&&minimumRemaining>0}
+}
+function cardSettings(data,f){
+  fields(f,['op','id','account','statement','billing','payment'])
+  const card=cardOf(data,uuid(f.id))
+  check(card,'Choose an existing credit card.')
+  const result={...card}
+  if(f.account!==undefined){
+    if(f.account==null||f.account==='')delete result.payingAccount
+    else {
+      const from=data.assets.find(a=>a.id===uuid(f.account)&&payerKind(a)&&!a.inactive&&a.currency===card.currency)
+      check(from,'Choose an active bank or cash account in the card currency.')
+      result.payingAccount=from.id
+    }
+  }
+  if(f.billing!==undefined||f.payment!==undefined){
+    const info={...result.info}
+    for(const k of ['billing','payment'])if(f[k]!==undefined){
+      if(f[k]===null||f[k]==='')delete info[k]
+      else {check(Number.isInteger(f[k])&&f[k]>=1&&f[k]<=31,'Enter a day from 1 to 31.');info[k]=f[k]}
+    }
+    result.info=info
+  }
+  if(f.statement!==undefined){
+    if(f.statement===null)delete result.statement
+    else{
+      fields(f.statement,['date','due','amount','minimum'])
+      const {date,due,amount,minimum}=f.statement
+      check(validDate(date)&&date<=dubaiToday()&&validDate(due)&&due>=date,'Enter a valid statement date and payment due date.')
+      check(cents(amount)>=0,'Enter a nonnegative statement amount.')
+      check(minimum==null||cents(minimum)>=0&&cents(minimum)<=cents(amount),'The minimum payment cannot exceed the statement amount.')
+      result.statement={date,due,amount,minimum:minimum??null}
+    }
+  }
+  return {...data,assets:upsert(data.assets,result)}
+}
+function selectedCardReviews(data,f,card,from,candidates){
+  const ids=f.reviewIds??[]
+  check(Array.isArray(ids)&&ids.length<=2&&new Set(ids.map(uuid)).size===ids.length,'Choose at most one bank debit and one card credit alert.')
+  const reviews=ids.map(id=>candidates.reviews.find(t=>t.id===id.toLowerCase()))
+  check(reviews.every(Boolean),'Choose matching card-payment alerts for the amount, date, accounts and currency.')
+  const sides=reviews.map(t=>cardPaymentReviewSide(data,t))
+  check(new Set(sides).size===sides.length&&(!sides.includes('unknown')||sides.length===1),'Choose at most one alert per payment side, or one unidentified alert.')
+  return reviews
+}
+function saveCardPayment(data,f){
+  fields(f,['op','card','from','date','amount','id','other','bankTx','cardTx','reviewIds','distinct','overpay','editId','matchId'])
+  check(!f.editId||!f.matchId,'Choose whether to edit or reconcile the existing payment.')
+  const pairs=cardTransferPairs(data),key=f.editId||f.matchId
+  const old=key?pairs.find(p=>p.id===uuid(key)):null
+  check(!key||old,'Choose an existing credit card payment.')
+  const card=cardOf(data,uuid(f.card)),from=data.assets.find(a=>a.id===uuid(f.from))
+  check(card&&payerKind(from)&&card.currency===from.currency&&(!card.inactive||old?.card.id===card.id)&&(!from.inactive||old?.from.id===from.id),
+    'Choose an active bank or cash account and a credit card in the same currency.')
+  check(validDate(f.date)&&f.date<=dubaiToday()&&cents(f.amount)>0,'Enter a valid completed payment date and amount.')
+  const candidates=cardPaymentCandidates(data,card,f.date,f.amount,from)
+  const chosen=selectedCardReviews(data,f,card,from,candidates)
+  const chosenIds=new Set(chosen.map(t=>t.id))
+  if(f.matchId){
+    check(!f.bankTx&&!f.cardTx&&chosen.length&&old.card.id===card.id&&old.from.id===from.id&&old.out.amount===f.amount&&
+      (closePaymentDate(old.out.date,f.date)||closePaymentDate(old.incoming.date,f.date)),'Choose matching alerts for the existing payment.')
+    check(chosen.every(t=>{
+      const side=cardPaymentReviewSide(data,t)
+      return side==='bank'?closePaymentDate(t.date,old.out.date):side==='card'?closePaymentDate(t.date,old.incoming.date):
+        closePaymentDate(t.date,old.out.date)||closePaymentDate(t.date,old.incoming.date)
+    }),'The selected alerts must match the dates of the existing bank debit or card credit.')
+    // The posted pair is already in both balances; consuming corroborating
+    // alerts must never post a new debit or income, or change existing dates.
+    return {...data,reviews:data.reviews.filter(t=>!chosenIds.has(t.id))}
+  }
+  check(!f.editId||!f.bankTx&&!f.cardTx&&!chosen.length,'Save edits to the existing payment separately from new imports.')
+  const bankTx=f.bankTx?candidates.bankTx.find(t=>t.id===uuid(f.bankTx)):null
+  const cardTx=f.cardTx?candidates.cardTx.find(t=>t.id===uuid(f.cardTx)):null
+  check(!f.bankTx||bankTx,'Select an unlinked matching bank debit.')
+  check(!f.cardTx||cardTx,'Select an unlinked matching card credit.')
+  const unchanged=old&&old.out.date===f.date&&old.out.amount===f.amount&&old.from.id===from.id&&old.card.id===card.id
+  // An edit which does not change the actual payment must not require the
+  // user to acknowledge old, unrelated warnings a second time.
+  const unmatched=candidates.transfers.some(t=>t.transferId!==old?.id)||candidates.bankTx.some(t=>t.id!==bankTx?.id)||
+    candidates.cardTx.some(t=>t.id!==cardTx?.id)||candidates.reviews.some(t=>!chosenIds.has(t.id))
+  check(unchanged||f.distinct===true||!unmatched,'A matching payment, debit, credit or alert exists. Reuse it or explicitly confirm a separate payment.')
+  const id=old?.out.id||bankTx?.id||uuid(f.id),other=old?.incoming.id||cardTx?.id||uuid(f.other)
+  const reused=new Set([old?.out.id,old?.incoming.id,bankTx?.id,cardTx?.id].filter(Boolean))
+  const transactions=data.transactions.filter(t=>!reused.has(t.id))
+  check(id!==other&&!transactions.some(t=>[id,other].includes(t.id)||t.transferId===id)&&
+    !data.reviews.some(t=>[id,other].includes(t.id)&&!chosenIds.has(t.id)),'Duplicate payment record.')
+  const bankReview=chosen.find(t=>cardPaymentReviewSide(data,t)==='bank'),cardReview=chosen.find(t=>cardPaymentReviewSide(data,t)==='card')
+  const common={amount:f.amount,currency:card.currency,category:'Transfer',transferId:id}
+  // Keep IDs, dates and source for reconciled entries; the accounting type is
+  // replaced so the debit/credit vanishes from expense/income reports.
+  const out={...common,id,assetId:from.id,type:'transferOut',title:('Payment to '+card.name).slice(0,120),
+    date:bankTx?.date||bankReview?.date||f.date,source:bankTx?.source||bankReview?.source||old?.out.source||'manual'}
+  const incoming={...common,id:other,assetId:card.id,type:'transferIn',title:('Payment from '+from.name).slice(0,120),
+    date:cardTx?.date||cardReview?.date||(old?.out.date===f.date?old.incoming.date:f.date),source:cardTx?.source||cardReview?.source||old?.incoming.source||'manual'}
+  const result={...data,transactions:[out,incoming,...transactions],reviews:data.reviews.filter(t=>!chosenIds.has(t.id)),
+    assets:upsert(data.assets,{...card,payingAccount:from.id})}
+  // The card's actual balance is already affected by any reused receipt;
+  // warn only if this save would increase its existing positive card credit.
+  const creditBefore=Math.max(0,-balance(data,card))
+  const creditAfter=Math.max(0,-balance(result,card))
+  check(creditAfter<=creditBefore||f.overpay===true,'This payment creates or increases a credit balance on the card. Confirm the overpayment.')
+  return result
+}
+function removeCardPayment(data,f){
+  fields(f,['op','id'])
+  const old=cardTransferPairs(data).find(p=>p.id===uuid(f.id))
+  check(old,'Choose an existing credit card payment.')
+  // Remove both sides in a single revision-checked operation; imported
+  // notification deduplication keys remain as-is.
+  return {...data,transactions:data.transactions.filter(t=>t.transferId!==old.id)}
+}
+
 export const investmentAsset=a=>!a.agreement&&!['Bank','Cash','Credit card','Loan'].includes(a.kind)
 export function sipHint(t){
   const text=[t.title,t.category,t.description].join(' ')
-  return t.type==='expense'&&!t.agreementId&&!emiLinked(t)&&!/\b(fees?|tax|charges?|penalty|failed|brokerage|reversal|refund|bounce|cancelled)\b/i.test(text)&&/\b(?:sips?|systematic investment(?: plan)?)\b/i.test(text)
+  return t.type==='expense'&&!t.cardPaymentSide&&!t.agreementId&&!emiLinked(t)&&!/\b(fees?|tax|charges?|penalty|failed|brokerage|reversal|refund|bounce|cancelled)\b/i.test(text)&&/\b(?:sips?|systematic investment(?: plan)?)\b/i.test(text)
 }
 export function sipChoices(data,t){
-  if(t.type!=='expense'||emiLinked(t)||!validDate(t.date)||!t.amount)return []
+  if(t.type!=='expense'||t.cardPaymentSide||emiLinked(t)||!validDate(t.date)||!t.amount)return []
   return data.assets.flatMap(a=>a.currency!==t.currency||!isSip(a)?[]:(a.sips||[]).flatMap((p,j)=>
     p.status==='Active'&&p.due&&p.amount===t.amount&&Math.abs(Date.parse(p.due)-Date.parse(t.date))<=7*86400000?[{a,p,j}]:[]))
 }
@@ -913,6 +1123,7 @@ function invest(data,f){
   }
   const review=f.review?data.reviews.find(r=>r.id===uuid(f.review)):null
   check(!f.review||review,'Alert already reviewed.')
+  check(!review?.cardPaymentSide,'Record this credit card payment as a linked transfer instead of an investment.')
   const source=old?.source||review?.source||f.source||'manual'
   check(['manual','image','sms','gmail'].includes(source),'Invalid source.')
   const item={...old,id,type:f.type,holdingId:a.id,assetId:account.id,currency:a.currency,date:f.date,amount:f.amount,source,

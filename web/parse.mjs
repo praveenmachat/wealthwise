@@ -74,6 +74,48 @@ const categories = [
   ['Travel', /hotel|airlines|airways|airbnb|flydubai/], ['Education', /school|tuition|university|college/]
 ]
 
+// A card repayment is a balance transfer, not a new purchase or income.
+// Identify only settlement-specific language; an ordinary card purchase,
+// merchant refund, fee or charge is not a repayment. The distinction guides
+// review only: the user's confirmed bank/card accounts determine both sides.
+const cardReference = '(?:credit\\s+cards?|visa\\s+card|mastercard(?:\\s+card)?|amex\\s+card|card\\s+(?:bill|payment|repayment|settlement|ending|number|no\\.?))'
+const repaymentTarget = new RegExp('\\b(?:to|towards?|against|into|for)\\s+(?:[\\w&.-]+\\s+){0,5}'+cardReference+'\\b','i')
+const cardBillPayment = /\b(?:credit\s+card|visa\s+card|mastercard(?:\s+card)?|amex\s+card|card)(?:\s+(?:bill|statement))?\s+(?:payment|repayment|settlement|bill settlement)\b|\b(?:payment|settlement|repayment)\s+(?:of|for)\s+(?:your\s+)?(?:credit\s+card|card\s+bill)\b/i
+const settledCardBill=/\b(?:credit\s+card|card)\s+(?:bill|statement balance)\b.{0,80}\b(?:paid|settled|received|debited)\b|\b(?:paid|settled|paying)\b.{0,80}\b(?:credit\s+card|card)\s+bill\b/i
+const cardRef = new RegExp('\\b'+cardReference+'\\b','i')
+function referenceLast4(text,pattern) {
+  const refs=[...text.matchAll(pattern)].map(m=>m[1]).filter(Boolean)
+  return new Set(refs).size===1?refs[0]:null
+}
+const bankRefPattern=/\b(?:a\/?c|acct|account)(?:\s+number|\s+no\.?|\s+ending|\s+in|\s+with){0,3}[\d\s:x*-]{0,24}(\d{4})(?![\d*-]|\s+[\d*x])/gi
+const creditCardRefPattern=/\b(?:credit\s+card|visa\s+card|mastercard(?:\s+card)?|amex\s+card)(?:\s+account|\s+number|\s+no\.?|\s+ending|\s+in|\s+with){0,4}[\d\s:x*-]{0,24}(\d{4})(?![\d*-]|\s+[\d*x])/gi
+const cardRefPattern=/\bcard(?:\s+number|\s+no\.?|\s+ending|\s+in|\s+with){0,3}[\d\s:x*-]{0,24}(\d{4})(?![\d*-]|\s+[\d*x])/gi
+
+export function cardPaymentHint(text) {
+  const flat=String(text??'').slice(0,16000).replace(/\s+/g,' ')
+  if(!cardRef.test(flat)&&!cardBillPayment.test(flat)&&!(/\bcard\b/i.test(flat)&&/\b(?:payment|credited)\b/i.test(flat)))return null
+  if(/\b(?:refund(?:ed)?|cashback|chargeback|reversal|reversed|purchase(?:d)?|spent|merchant refund|(?:annual|late|interest|finance|processing|overlimit|over-limit|membership)\s+(?:fee|charge))\b/i.test(flat)||
+    /\b(?:debit|prepaid|gift|travel|cash)\s+card\b/i.test(flat)&&!/\bcredit\s+card\b/i.test(flat))return null
+  if(/\bcharged\b.{0,80}\b(?:to|on|from)\s+(?:[\w&.-]+\s+){0,5}card\b/i.test(flat)&&!/\b(?:repayment|settlement|bill payment)\b/i.test(flat))return null
+  if(/\b(?:payment|paid|charged|used)\b.{0,70}\b(?:at|to)\s+[^.]+/i.test(flat)&&!repaymentTarget.test(flat)&&!/\b(?:repayment|settlement|bill payment|received|credited)\b/i.test(flat))return null
+  const credit=/\b(?:received|credited|posted to|applied to)\b/i.test(flat)
+  const debit=/\b(?:debited|deducted|withdrawn)\b/i.test(flat)||/\b(?:paid|payment|sent|transferred)\b.{0,80}\bfrom\s+(?:[\w&.-]+\s+){0,5}(?:a\/?c|account|acct)\b/i.test(flat)
+  const settled=/\b(?:payment|paid|paying|repayment|settled|settlement|transferred|transfer|debited|deducted|credited|received)\b/i.test(flat)
+  const receivedPayment=credit&&/\bpayment\b/i.test(flat)
+  const creditedCard=/\bcredited\b/i.test(flat)&&repaymentTarget.test(flat)
+  const genericReceipt=receivedPayment&&/\b(?:on|for|towards?|against|to|into)\s+(?:[\w&.-]+\s+){0,5}card\b/i.test(flat)
+  if(!settled||!(cardBillPayment.test(flat)||settledCardBill.test(flat)||repaymentTarget.test(flat)||creditedCard||genericReceipt||receivedPayment&&cardRef.test(flat)))return null
+  const side=debit===credit?'unknown':debit?'bank':'card'
+  // A bank alert may mention both payer and destination with different last4.
+  // Keep the two identifiers separate, never copy the wrong one to the alert
+  // account and never store any part of the identifier except its last 4.
+  const digits=flat.replace(datePattern,' ').replace(/\b\d{1,2}:\d\d(?::\d\d)?\b/g,' ')
+  const cardLast4=referenceLast4(digits,creditCardRefPattern)||referenceLast4(digits,cardRefPattern)
+  const bankContext=digits.replace(/\bcredit\s+card\s+account\b/gi,'credit card')
+  const bankLast4=side==='bank'||/\bfrom\s+(?:[\w&.-]+\s+){0,5}(?:a\/?c|account|acct)\b/i.test(bankContext)?referenceLast4(bankContext,bankRefPattern):null
+  return {cardPaymentSide:side,...(cardLast4?{cardPaymentCardLast4:cardLast4}:{}),...(bankLast4?{cardPaymentBankLast4:bankLast4}:{})}
+}
+
 export function parseAlert(text, { today = iso(new Date()), currency = 'AED', source = 'sms' } = {}) {
   const raw = String(text ?? '').slice(0, 16000).normalize('NFKC')
     .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').replace(/\r/g, '\n')
@@ -131,7 +173,10 @@ export function parseAlert(text, { today = iso(new Date()), currency = 'AED', so
   if (initiated) warnings.push('This purchase was initiated. Confirm it went through before saving.')
   const debit = initiated || /\b(?:debited|spent|paid|charged|withdrawn|deducted|purchased|you (?:have )?used your (?:\w+ ){0,3}card|(?:card|ending(?: with| in)?|x+|\*+) ?[\d*x -]{0,24}(?:(?:was|has been) )?used|purchase (?:of .{1,36} )?(?:(?:was|has been) )?(?:made|successful|completed)|purchase of .{1,36} (?:with|using|on) (?:your )?(?:\w+ ){0,3}card)\b/i.test(flat)
     || /\bsent .{1,32} from (?:your )?(?:hdfc (?:bank )?)?(?:a\/?c|account)\b/i.test(flat)
-  const type = credit !== debit ? (credit ? 'income' : 'expense') : total && !credit ? 'expense' : null
+  const paymentHint=source==='image'?null:cardPaymentHint(flat)
+  const type = paymentHint?.cardPaymentSide==='bank'?'expense':paymentHint?.cardPaymentSide==='card'?'income':
+    credit !== debit ? (credit ? 'income' : 'expense') : total && !credit ? 'expense' : null
+  if(paymentHint) warnings.push('Possible credit card repayment. Review as a bank-to-card payment, not income or spending.')
   if (!type) warnings.push('Choose income or expense.')
   if (/\b(?:transfers?|transferred|neft|imps|rtgs|remittance|repayment|withdrawn|withdrawal|atm|loan|cash advance|reversal|reversed|cashback|card (?:bill|payment)|(?:to|towards|into) (?:\w+ ){0,4}card|payment towards|wallet top[- ]?up|fixed deposit|term deposit|mutual fund|investment|own account|self|recurring deposit|emi|sent .{1,32} from)\b/i.test(flat)
     || (credit && /\bcredit card\b/i.test(flat) && !/\brefund/i.test(flat)))
@@ -143,14 +188,16 @@ export function parseAlert(text, { today = iso(new Date()), currency = 'AED', so
   if (source === 'image') warnings.push('Confirm the details read from the image.')
   if (source === 'gmail' && !total && !credit && !debit && !amounts.length) return ignore('No financial transaction detected.')
 
-  const last4 = withoutDates.match(/\b(?:card|a\/?c|acct|account|ending)(?: number| no\.?| ending| in| with){0,3}[\d\s:x*-]{0,24}(\d{4})(?![\d*-]|\s+[\d*x])/i)?.[1]
+  let last4 = withoutDates.match(/\b(?:card|a\/?c|acct|account|ending)(?: number| no\.?| ending| in| with){0,3}[\d\s:x*-]{0,24}(\d{4})(?![\d*-]|\s+[\d*x])/i)?.[1]
     || withoutDates.match(/(?:x{2,}|\*{2,})\s*(\d{4})(?![\d*-]|\s+[\d*x])/i)?.[1] || null
+  if(paymentHint) last4=paymentHint.cardPaymentSide==='bank'?paymentHint.cardPaymentBankLast4||null:
+    paymentHint.cardPaymentSide==='card'?paymentHint.cardPaymentCardLast4||null:null
   const purchaseAt = initiated && body.match(/\bcard amount\s+(?:AED|INR|USD|EUR|GBP)\s*[\d.,]+\s+to\s+(.{2,48}?)\s+available (?:cash|credit) limit\b/i)
   const name = nameFrom(purchaseAt ? 'Merchant: ' + purchaseAt[1] : entry, type, total)
   let category = 'Other expense'
   if (type === 'income') category = /\bsalary|payroll\b/i.test(flat) ? 'Salary' : /\brefund/i.test(flat) ? 'Refund'
     : /\binterest\b/i.test(flat) ? 'Interest' : /\bbusiness\b/i.test(flat) ? 'Business' : 'Other income'
   else if (type === 'expense') category = categories.find(([, regex]) => regex.test((name || flat).toLowerCase()))?.[0] || category
-  const title = category === 'Salary' ? 'Salary' : name || (type ? category : 'Transaction')
-  return { type, amount, currency: code, date, title, category, confidence: warnings.length ? 'review' : 'high', warnings, balance, last4 }
+  const title = paymentHint?'Credit card payment':category === 'Salary' ? 'Salary' : name || (type ? category : 'Transaction')
+  return { type, amount, currency: code, date, title, category, confidence: warnings.length ? 'review' : 'high', warnings, balance, last4, ...(paymentHint||{}) }
 }

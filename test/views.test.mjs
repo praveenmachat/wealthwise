@@ -476,3 +476,30 @@ test('scheduled due EMI payment actions open confirmation directly, even when FX
     assert.equal(doc.querySelector('.paymentTotal strong'),null)
   }
 })
+
+test('credit card assets expose payment and statement actions plus a masked paired payment history',()=>{
+  const s=state({tab:'assets',mask:true})
+  const [bank,card]=s.data.assets
+  card.info={billing:15,payment:28}
+  card.statement={date:'2020-01-15',due:'2020-01-28',amount:100,minimum:10}
+  const transferId=randomUUID(),creditId=randomUUID()
+  s.data.transactions.push(
+    {id:transferId,transferId,type:'transferOut',assetId:bank.id,title:'Pay card',category:'Transfer',date:'2020-01-18',currency:'AED',amount:5,source:'manual'},
+    {id:creditId,transferId,type:'transferIn',assetId:card.id,title:'Paid from bank',category:'Transfer',date:'2020-01-18',currency:'AED',amount:5,source:'manual'}
+  )
+  const doc=dom(screen(s)),section=doc.querySelector('.cardAccountDetails')
+  assert.equal(section.querySelector('[data-act="payCard"]').dataset.id,card.id)
+  assert.equal(section.querySelector('[data-act="cardSettings"]').dataset.id,card.id)
+  assert.equal(section.querySelector('[data-act="showTransfer"]').dataset.id,creditId)
+  assert.match(section.textContent,/Overdue/)
+  assert.match(section.textContent,/Billing day 15 · Payment day 28/)
+  assert.doesNotMatch(section.innerHTML,/95\.00|5\.00|100\.00/)
+  const flow=dom(screen({...s,tab:'flow',mask:false}))
+  const due=flow.querySelector('.paymentList [data-act="payCard"]')
+  assert.equal(due.dataset.id,card.id)
+  assert.equal(due.querySelector('time').getAttribute('datetime'),'2020-01-28')
+  assert.match(due.textContent,/Card statement/)
+  assert.match(due.textContent,/Overdue/)
+  assert.match(due.textContent,/95\.00/)
+  assert.match(flow.querySelector('.paymentTotal strong').textContent,/95\.00/)
+})

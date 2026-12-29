@@ -228,3 +228,36 @@ test('principal-based loan projections reserve EMI cash including estimated mont
   assert.equal(budget.remaining,883.95)
   assert.deepEqual(d,original)
 })
+
+test('Verified card statements preserve their unpaid due date and keep other card balances separate',()=>{
+  const bank=asset('Bank',5000)
+  const card=asset('Credit card',1000,{statement:{date:'2026-12-15',due:'2026-12-28',amount:1000,minimum:300}})
+  const unknown=asset('Credit card',50,{info:{payment:12}})
+  const later=asset('Credit card',250,{statement:{date:'2026-12-25',due:'2027-02-15',amount:250,minimum:25}})
+  function payment(amount,date){
+    const transferId=uid()
+    return [{...tx(bank,'transferOut',amount,date),id:transferId,transferId},{...tx(card,'transferIn',amount,date),transferId}]
+  }
+  const d=workspace('2027-01-20',[bank,card,unknown,later],[item('2027-01-04',75)],[
+    tx(card,'expense',400,'2026-12-20'),...payment(200,'2026-12-21'),...payment(800,'2027-01-10')
+  ])
+  const original=structuredClone(d)
+  const schedule=upcomingPayments(d,'AED','2026-12-29')
+  assert.deepEqual(schedule.rows.map(r=>[r.kind,r.due,r.amount]),[['Card statements','2026-12-28',800],['Other','2027-01-04',75]])
+  assert.equal(schedule.rows[0].minimumRemaining,100)
+  assert.equal(schedule.total,875)
+  const other=schedule.cards.find(r=>r.id===card.id)
+  assert.equal(other.amount,400)
+  assert.equal(other.due,null)
+  assert.equal(other.balanceKind,'other')
+  assert.equal(schedule.cards.find(r=>r.id===unknown.id).due,'2027-01-12')
+  assert.equal(schedule.cards.find(r=>r.id===later.id).balanceKind,'statementFuture')
+  const budget=projectPayday(d,'AED','2026-12-29')
+  assert.equal(budget.reserved,1200+50+250+75)
+  assert.equal(budget.rows.find(r=>r.id===card.id).statementRemaining,800)
+  assert.equal(budget.rows.filter(r=>r.id===card.id).length,1)
+  assert.deepEqual(d,original)
+  const settled=upcomingPayments(d,'AED','2027-01-11')
+  assert.equal(settled.rows.some(r=>r.id===card.id),false)
+  assert.equal(settled.cards.find(r=>r.id===card.id).amount,400)
+})

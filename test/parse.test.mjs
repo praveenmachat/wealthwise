@@ -218,3 +218,51 @@ test('abbreviated credit limits are excluded from purchase amounts, not treated 
   assert.equal(ambiguous.amount, null)
   assert.equal(ambiguous.confidence, 'review')
 })
+
+test('credit card repayments identify the correct side and preserve only payer/card last4', () => {
+  const bank = read('AED 500.00 debited from your account ending 1234 towards your credit card ending 9876 on 20-DEC-2026. Available balance AED 4,500.', 'sms')
+  assert.equal(bank.confidence, 'review')
+  assert.equal(bank.cardPaymentSide, 'bank')
+  assert.equal(bank.type, 'expense')
+  assert.equal(bank.amount, 500)
+  assert.equal(bank.last4, '1234')
+  assert.equal(bank.cardPaymentBankLast4, '1234')
+  assert.equal(bank.cardPaymentCardLast4, '9876')
+  assert.equal(bank.balance, 4500)
+  assert.match(bank.warnings.join(' '), /bank-to-card payment/i)
+
+  const card = read('Payment of AED 500 received towards your credit card ending 9876 on 20-DEC-2026.', 'gmail')
+  assert.equal(card.cardPaymentSide, 'card')
+  assert.equal(card.type, 'income')
+  assert.equal(card.confidence, 'review')
+  assert.equal(card.last4, '9876')
+  assert.equal(card.cardPaymentCardLast4, '9876')
+  assert.equal(card.cardPaymentBankLast4, undefined)
+  assert.equal(card.amount, bank.amount)
+
+  const unknown = read('Your credit card payment of AED 500 towards your credit card XXXXXX9876 was successful on 20-DEC-2026.', 'sms')
+  assert.equal(unknown.cardPaymentSide, 'unknown')
+  assert.equal(unknown.cardPaymentCardLast4, '9876')
+  assert.equal(unknown.last4, null)
+  assert.equal(unknown.confidence, 'review')
+  assert.equal(read('Your credit card bill of AED 500 has been paid successfully on 20-DEC-2026.','sms').cardPaymentSide,'unknown')
+  const masked = read('INR 1000 debited from a/c number 1111-2222-3333-4444 for credit card bill payment on 20-12-2026.', 'sms')
+  assert.equal(masked.cardPaymentSide, 'bank')
+  assert.equal(masked.last4, '4444')
+  assert.doesNotMatch(JSON.stringify(masked),/1111|2222|3333/)
+})
+
+test('a card payment hint never converts purchases, merchant refunds, fees, or failed repayments', () => {
+  for (const message of [
+    'Purchase of AED 100 with Credit Card ending 1234 at LULU on 20/12/2026.',
+    'Payment of AED 80 was made using your credit card ending 1234 on 20/12/2026.',
+    'Credit card payment - AED 90 paid at supermarket on 20/12/2026.',
+    'Payment of AED 100 charged to your credit card ending 1234 on 20/12/2026.',
+    'AED 40 refunded to your credit card ending 1234 on 20/12/2026.',
+    'Annual fee AED 200 charged to your credit card ending 1234 on 20/12/2026.',
+    'Credit card payment reversal of AED 200 credited on 20/12/2026.',
+    'Payment of AED 30 to your credit card ending 1234 has failed on 20/12/2026.',
+    'Payment toward credit card ending 1234 will be debited on 20/12/2026.',
+    'Payment of AED 65 for debit card payment received on 20/12/2026.'
+  ]) assert.equal(read(message, 'sms').cardPaymentSide,undefined,message)
+})
