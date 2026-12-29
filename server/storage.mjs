@@ -90,6 +90,16 @@ export async function saveConnection(connection, stateHash) {
   const { redeeming } = document
   // A disconnect or a new authorization attempt cancels an in-flight callback.
   if (!redeeming || redeeming.hash !== stateHash || !(Date.parse(redeeming.expires) > Date.now())) throw expired()
+  // Reauthorizing a still-linked mailbox must cover the gap since the last
+  // completed scan. A real disconnect removes this history. Never reuse a
+  // provider page token, lease or credential from the old connection.
+  const old = document.connection
+  if (old?.user_id === connection.user_id && old.email?.toLowerCase() === connection.email.toLowerCase()
+      && Date.parse(old.scan_from) <= Date.parse(connection.scan_from)) {
+    connection = { ...connection, scan_from: old.scan_from,
+      last_sync: Date.parse(old.last_sync) >= Date.parse(old.scan_from) &&
+        Date.parse(old.last_sync) <= Date.parse(connection.scan_from) ? old.last_sync : null }
+  }
   await save({ ...document, connection, redeeming: null })
 }
 

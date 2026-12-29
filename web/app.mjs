@@ -1166,17 +1166,20 @@ async function scan(file){
 }
 function gmailForm(){
   const m=s.mail||{}
+  const reconnect=btn('Reconnect Gmail','reconnect',m.lastError?'primary':'secondary')
   modal('Gmail sync',`<form>
-    ${m.connected?`<b class="green">Connected · ${esc(m.email)}</b><small>${m.lastSync?'Last checked '+esc(new Date(m.lastSync).toLocaleString()):'Waiting for the first scan.'}</small>`:''}
+    ${m.connected?`<b class="${m.lastError?'':'green'}">${m.needsReconnect?'Reconnect required':m.lastError?'Scan incomplete':'Connected'} · ${esc(m.email)}</b><small>${m.lastSync?'Last successful scan '+esc(new Date(m.lastSync).toLocaleString()):'Waiting for the first scan.'}</small>`:''}
     ${m.lastError?`<div class="warn">${esc(m.lastError)}</div>`:''}
-    <p>${m.automaticScans?'WealthWise checks new mail from the senders you select every 15 minutes.':'During beta, use Scan now to check new mail from the senders you select.'} Google grants read-only mailbox access. You can disconnect at any time.</p>
+    ${m.connected&&m.lastError?reconnect+'<small>Reconnect with your saved settings to resume from the last successful scan.</small>':''}
+    ${m.connected&&!m.needsReconnect?btn('Scan now','sync',m.lastError?'secondary':'primary'):''}
+    <p>${m.automaticScans?'WealthWise checks your selected senders every 15 minutes while Gmail access is active.':'Use Scan now to check mail from the senders you select.'} Gmail access is read-only. You can disconnect at any time.</p>
     ${s.data.assets.some(a=>!a.inactive&&a.info?.senders)?btn('Include senders from Master Data','useSenders','secondary'):''}
     <label>Bank alert senders<textarea name="senders" rows="3" required placeholder="alerts@example.com">${esc(m.senders?.join('\n'))}</textarea></label>
     <small>Enter up to 10 exact email addresses, one per line. Use Review older emails for a previous date.</small>
     <label class="check"><input type="checkbox" name="auto" ${m.connected&&!m.auto?'':'checked'}>Automatically save clear transactions</label>
     <small>Unclear amounts, possible duplicates and balance mismatches go to review. Turn this off to review every detected transaction.</small>
-    ${btn(m.connected?'Save settings':'Connect Gmail')}
-    ${m.connected?btn('Scan now','sync','secondary')+btn('Review older emails','pastAlerts','secondary')+btn('Disconnect Gmail','disconnect','danger'):''}
+    ${btn(m.connected?'Save settings':'Connect Gmail','',m.connected?'secondary':'primary')}
+    ${m.connected?(m.needsReconnect?'':btn('Review older emails','pastAlerts','secondary'))+(m.lastError?'':reconnect)+btn('Disconnect Gmail','disconnect','danger'):''}
   </form>`,async f=>{
     const result=await api('gmail',{action:m.connected?'settings':'connect',senders:f.senders.trim().split(/[\s,;]+/),auto:!!f.auto})
     if(result.url){location.assign(result.url);return}
@@ -1194,7 +1197,8 @@ async function install(){
 }
 function openShortcut(action){
   if(!s.data||!s.accountId)return false
-  return dispatchShortcut(action,{entry:entryForm,sms:smsForm,image:imageForm,assets:()=>{s.tab='assets';draw()}})
+  return dispatchShortcut(action,{entry:entryForm,sms:smsForm,image:imageForm,assets:()=>{s.tab='assets';draw()},
+    gmail:()=>{if(s.mail&&!s.mail.unavailable)gmailForm()}})
 }
 async function click(b){
   const {act,tab,id:key,month}=b.dataset
@@ -1381,9 +1385,20 @@ async function click(b){
       entryForm(t,true);break
     }
     case 'mail':s.mail=await api('gmail',{action:'status'});draw();gmailForm();break
+    case 'reconnect':{
+      const {senders,auto}=s.mail
+      const {url}=await api('gmail',{action:'connect',senders,auto})
+      location.assign(url);break
+    }
     case 'sync':case 'disconnect':{
       if(act==='disconnect'&&!confirm('Disconnect Gmail and stop email imports? Saved entries will remain.'))return
-      const m=await api('gmail',{action:act});sheet.close();await reload();notify(m.message||'Updated.');break
+      let m
+      try{m=await api('gmail',{action:act})}catch(e){
+        if(act!=='sync'||e.status!==424)throw e
+        s.mail={...s.mail,needsReconnect:true,lastError:e.message}
+        draw();gmailForm();break
+      }
+      sheet.close();await reload();notify(m.message||'Updated.');break
     }
     case 'master':masterHome();break
     case 'masterList':masterList(b.dataset.group);break
@@ -1521,7 +1536,12 @@ try{
   const action=pendingShortcut
   pendingShortcut=''
   if(s.data&&!sheet.open)openShortcut(action)
-  if(query.has('gmail'))notify(query.get('gmail')==='connected'?(s.mail?.automaticScans?'Gmail connected. New bank emails will be checked automatically.':'Gmail connected. Use Scan now to import new bank emails.'):'Gmail was not connected. Check the selected Google account and try again.')
+  if(query.has('gmail')){
+    if(query.get('gmail')==='connected'&&s.mail?.connected&&!s.mail.needsReconnect){
+      if(!sheet.open)gmailForm()
+      notify(s.mail.automaticScans?'Gmail connected. Scan now or wait for the next automatic check.':'Gmail connected. Use Scan now to check your bank emails.')
+    }else notify('Gmail connection not confirmed. Check Gmail sync and try again.')
+  }
 }catch(e){
   signedOut(query.get('login')==='error'?'Sign-in failed. Select your verified Google account and try again.':e.status===401?'':e.message)
   if(query.get('login')==='error')sessionChannel?.postMessage({signedOut:true})

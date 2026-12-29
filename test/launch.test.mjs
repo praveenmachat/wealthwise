@@ -14,6 +14,14 @@ test('Income & expenses is the initial screen and the shortcut allowlist is exac
     assert.equal(shortcutFromQuery(new URLSearchParams(query)),'')
 })
 
+test('Gmail shortcut only opens settings and rejects extra actions',()=>{
+  let opens=0
+  const gmail=()=>opens++
+  for(const query of ['action=gmail','action=gmail&action=expense','action=sync','action=disconnect'])
+    dispatchShortcut(shortcutFromQuery(new URLSearchParams(query)),{gmail})
+  assert.equal(opens,1)
+})
+
 test('quick-entry shortcuts open only a new blank transaction with the requested type',()=>{
   const opened=[]
   const handlers={entry:(...args)=>opened.push(['entry',...args]),sms:()=>opened.push(['sms']),image:()=>opened.push(['image']),assets:()=>opened.push(['assets'])}

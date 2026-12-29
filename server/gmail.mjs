@@ -10,6 +10,7 @@ const auth = () => ({ client_id: required('GOOGLE_CLIENT_ID'), client_secret: re
 const digest = str => createHash('sha256').update(str).digest('base64url')
 const random = () => randomBytes(32).toString('base64url')
 const now = () => new Date().toISOString()
+const reconnectMessage = 'Google access expired or was revoked. Reconnect Gmail to resume scanning.'
 
 // API handlers pass only the identity authenticated by the signed session
 // (or the configured owner for the scheduled scan), never browser input.
@@ -30,7 +31,15 @@ function settings(input) {
 
 async function google(url, options) {
   const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(7000) })
-  if (!response.ok) throw error('Gmail could not complete this request. Try again or reconnect Gmail.', 502)
+  if (!response.ok) {
+    // Only a rejected refresh grant calls for new consent. Never expose a
+    // provider response or turn a Google error into a WealthWise sign-out.
+    if (options.body?.get('grant_type') === 'refresh_token' && response.status === 400) {
+      const result = await response.json().catch(() => null)
+      if (result?.error === 'invalid_grant') throw error(reconnectMessage, 424)
+    }
+    throw error('Gmail could not complete this request. Try again.', 502)
+  }
   return response.json()
 }
 const token = params => google('https://oauth2.googleapis.com/token', {
@@ -99,7 +108,7 @@ export async function status(identity, message) {
   const defaultSenders = isOwner ? selectedSenders(env('BANK_SENDERS')?.split(',')) || [] : []
   return {
     connected: !!row, email: row?.email || null, senders: row?.senders || defaultSenders,
-    auto: !!row?.auto, automaticScans: isOwner,
+    auto: !!row?.auto, automaticScans: isOwner, needsReconnect: !!row?.needs_reconnect,
     lastSync: row?.last_sync || null, lastError: row?.last_error || null, hasMore: !!row?.page_token, message
   }
 }
@@ -108,7 +117,7 @@ export async function configure(identity, input) {
   const { id: userId } = account(identity)
   const options = settings(input)
   const row = await patchConnection(userId, {
-    ...options, page_token: null, window_end: null, last_error: null
+    ...options, page_token: null, window_end: null
   }, 'free')
   if (!row) throw error('Connect Gmail first or wait until the current scan finishes.', 409)
   return status(identity, 'Gmail settings saved.')
@@ -165,7 +174,7 @@ export async function sync(identity) {
       await commit(userId, data, revision, lease)
     }
     await patchConnection(userId, {
-      last_sync: next ? conn.last_sync : end, last_error: null, lease_until: null,
+      last_sync: next ? conn.last_sync : end, last_error: null, needs_reconnect: false, lease_until: null,
       page_token: next, window_end: next ? end : null
     }, lease)
     return count.posted + ' added, ' + count.review + ' for review.' + (next ? ' More alerts remain.' : '')
@@ -173,13 +182,16 @@ export async function sync(identity) {
     // Leave the cursor at the last successful scan. A retry can safely re-read
     // the page because the message keys are part of the same workspace commit.
     const conflict = e.status === 409
-    const message = conflict ? 'Your data changed during the scan. Please sync again.'
-      : 'Scan incomplete. Try again or reconnect Gmail.'
+    const reconnect = e.status === 424
+    const message = reconnect ? reconnectMessage
+      : conflict ? 'Your data changed during the scan. Please sync again.'
+      : 'Scan incomplete. Try Scan now again in a few minutes.'
     await patchConnection(userId, {
       lease_until: null, last_error: message,
+      ...(reconnect ? { needs_reconnect: true } : {}),
       ...(!conflict && conn.page_token ? { page_token: null, window_end: null } : {})
     }, lease).catch(() => {})
-    throw error(message, conflict ? 409 : 502)
+    throw error(message, reconnect ? 424 : conflict ? 409 : 502)
   }
 }
 
@@ -194,6 +206,7 @@ export async function historical(identity,date){
   const lease=new Date(Date.now()+90000).toISOString()
   const conn=await patchConnection(id,{lease_until:lease},'free')
   if(!conn)throw error('Connect Gmail or wait for the current scan to finish.',409)
+  let failure={}
   try{
     if(conn.email?.toLowerCase()!==email.toLowerCase())throw error('Reconnect the matching Gmail account.',403)
     const tokens=await token({grant_type:'refresh_token',refresh_token:unseal(conn.encrypted_token,id)})
@@ -210,7 +223,10 @@ export async function historical(identity,date){
       await commit(id,d,row.revision,lease)
     }
     return count+' alerts sent to review.'+(unseen.length>10?' Repeat for the next batch.':list.nextPageToken?' Search limited to 200 messages.':'')
+  }catch(e){
+    if(e.status===424)failure={last_error:reconnectMessage,needs_reconnect:true}
+    throw e
   }finally{
-    await patchConnection(id,{lease_until:null},lease)
+    await patchConnection(id,{lease_until:null,...failure},lease)
   }
 }

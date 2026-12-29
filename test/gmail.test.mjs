@@ -194,7 +194,8 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   mockStore()
   const { ownerId, publicUserId } = await import('../server/login.mjs')
   const { getConnection, load, patchConnection } = await import('../server/storage.mjs')
-  const { begin, finish, status, sync, disconnect, historical } = await import('../server/gmail.mjs')
+  const { begin, finish, status, sync, disconnect, historical, configure } = await import('../server/gmail.mjs')
+  const { default: scheduled } = await import('../netlify/functions/gmail-scan.mjs')
   const { createHash } = await import('node:crypto')
   const config = {
     APP_URL: 'https://app.example', OWNER_EMAIL: conn.email,
@@ -211,6 +212,7 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
     }
   })
   let revoked, query, challenge, downloads = 0, profile = conn.email, subject = 'beta-subject'
+  let refreshError, attempts = 0, catchUp = false
   const id = ownerId(), initial = await load(id)
   const betaId = publicUserId('beta-subject'), otherBetaId = publicUserId('other-beta-subject')
   const own = { id, email: conn.email }, betaUser = { id: betaId, email: 'beta@example.org' },
@@ -227,7 +229,12 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
     if (pathname === '/token') {
       if (options.body.get('grant_type') === 'authorization_code')
         challenge = createHash('sha256').update(options.body.get('code_verifier')).digest('base64url')
-      else assert.equal(options.body.get('refresh_token'), 'mock-refresh-token')
+      else {
+        assert.equal(options.body.get('refresh_token'), 'mock-refresh-token')
+        attempts++
+        if (refreshError) return res({ error: refreshError, error_description: 'private provider detail' },
+          { status: refreshError === 'invalid_grant' ? 400 : 503 })
+      }
       return res({ refresh_token: 'mock-refresh-token', access_token: 'mock-access',
         scope: 'https://www.googleapis.com/auth/gmail.readonly' })
     }
@@ -239,7 +246,12 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
     if (pathname.endsWith('/profile')) return res({ emailAddress: profile })
     if (pathname.endsWith('/messages')) {
       query = searchParams.get('q')
+      if (catchUp) return res({ messages: [{ id: '1' }, { id: 'missed' }] })
       return res({ messages: [{ id: searchParams.get('maxResults')==='200'?'past':'1' }] })
+    }
+    if (pathname.endsWith('/messages/missed')) {
+      downloads++
+      return res({ ...message('missed'), internalDate: String(Date.now() - 3600000) })
     }
     if (pathname.endsWith('/messages/past')) {
       const past=message('past')
@@ -336,8 +348,51 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   assert.equal((await getConnection(id)).lease_until,null)
   assert.equal((await load(id)).data.reviews.length,2)
   assert.equal((await load(id)).data.transactions.length,0)
+
+  // A temporary Google outage remains retryable. A rejected grant needs
+  // consent, without losing the last complete window or leaking details.
+  profile = conn.email
+  const cursor = new Date(Date.now() - 86400000).toISOString()
+  await patchConnection(id, { last_sync: cursor }, 'free')
+  refreshError = 'temporarily_unavailable'
+  await assert.rejects(sync(own), { status: 502 })
+  assert.equal((await status(own)).needsReconnect, false)
+  refreshError = 'invalid_grant'
+  await assert.rejects(sync(own), { status: 424, message: /Reconnect Gmail/ })
+  assert.equal((await status(own)).needsReconnect, true)
+  assert.doesNotMatch(JSON.stringify(await status(own)), /private provider detail|invalid_grant/)
+  assert.equal((await configure(own, conn)).needsReconnect, true)
+  assert.match((await status(own)).lastError, /Reconnect Gmail/)
+  const paused = attempts
+  await scheduled()
+  assert.equal(attempts, paused)
+  await assert.rejects(historical(own, day), { status: 424 })
+  assert.equal((await getConnection(id)).last_sync, cursor)
+  assert.equal((await getConnection(id)).lease_until, null)
+
+  refreshError = null
+  const renew = await begin(own, conn)
+  await finish('code', renew.state, renew.state, own)
+  const renewed = await getConnection(id)
+  assert.equal(renewed.scan_from, conn.scan_from)
+  assert.equal(renewed.last_sync, cursor)
+  assert.equal(renewed.last_error, null)
+  assert.equal((await status(own)).needsReconnect, false)
+  assert.notEqual(renewed.encrypted_token, connection.encrypted_token)
+  const priorDownloads = downloads
+  catchUp = true
+  await scheduled()
+  assert.ok(query.includes('after:' + (Math.floor(Date.parse(cursor) / 1000) - 3601)))
+  await sync(own)
+  assert.equal(downloads, priorDownloads + 1)
+  assert.equal((await load(id)).data.reviews.length, 3)
+  assert.equal((await status(own)).lastError, null)
   assert.equal((await disconnect(own)).connected, false)
   assert.equal(revoked, 'mock-refresh-token')
+  const fresh = await begin(own, conn)
+  await finish('code', fresh.state, fresh.state, own)
+  assert.equal((await getConnection(id)).last_sync, null)
+  assert.ok(Date.parse((await getConnection(id)).scan_from) > Date.parse(cursor))
 })
 
 test('The browser endpoint refuses unauthenticated Gmail actions', async t => {

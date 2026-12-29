@@ -10,6 +10,7 @@ Open the site, choose Install app and sign in with your own verified Google acco
 - Use Scan image on Income & expenses for receipts and transaction screenshots. Scan asset in Assets updates balances without creating transactions.
 - Choose + Add New Category in the Category list of a transaction to save your own income or expense category without leaving the form. Names are unique per type, ignoring case and extra spaces.
 - Open Gmail sync to choose sender addresses, confirm the last scan and set the saving mode. Auto-save records clear alerts. Review only queues every detected transaction. Check sync means a recent scan needs attention.
+- If Google access expires, open Gmail sync and choose Reconnect Gmail. Approve the same mailbox and tap Scan now. Reconnecting keeps saved preferences and resumes from the last successful scan. Disconnect Gmail ends that link. A new connection after disconnect starts from the new consent date.
 
 ## WealthWise 3.1
 
