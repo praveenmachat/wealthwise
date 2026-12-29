@@ -1,6 +1,7 @@
+import {suggestCategory} from '../web/operations.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { parseHTML } from 'linkedom'
-import { parseAlert, cardPaymentHint } from '../web/parse.mjs'
+import { parseAlert, parseCardStatement, cardPaymentHint } from '../web/parse.mjs'
 import { defaultMethodId, warningsFor, sipHint, sipChoices } from '../web/ledger.mjs'
 
 // Strict address syntax also prevents additional search expressions in the query.
@@ -67,6 +68,15 @@ export function ingest(data, connection, mail) {
   if (!text.trim()) return 'skipped'
   const today = dateInDubai.format(new Date(timestamp))
   const subject = mail.payload.headers.find(h => h.name.toLowerCase() === 'subject')?.value
+  const bill=parseCardStatement((subject||'')+' '+text,today)
+  if(bill){
+    const matches=data.assets.filter(a=>a.kind==='Credit card'&&a.currency===bill.currency&&bill.last4&&a.last4===bill.last4)
+    const assetId=matches.length===1?matches[0].id:null
+    if(assetId&&[...(matches[0].statements||[]),matches[0].statement,...data.reviews.filter(t=>t.cardBill&&t.assetId===assetId)]
+        .some(t=>t?.date===bill.date&&t.amount===bill.amount&&t.due===bill.due&&t.minimum===bill.minimum))return 'skipped'
+    data.reviews.unshift({...bill,id:randomUUID(),source:'gmail',assetId})
+    return 'review'
+  }
   // OTPs and unsuccessful purchases may only be marked in the subject. Do not
   // count repeated amounts there when extracting a completed purchase.
   if (subject && parseAlert(subject + '\n' + text, { source: 'gmail', today }).confidence === 'ignore')
@@ -84,6 +94,8 @@ export function ingest(data, connection, mail) {
       paymentHint.cardPaymentSide==='card'?paymentHint.cardPaymentCardLast4||null:null
     alert.warnings.push('Possible credit card repayment. Review as a bank-to-card payment, not income or spending.')
   }
+  const suggestion=suggestCategory(data,alert)
+  if(suggestion&&alert.category!=='Refund')alert.category=suggestion
   const { warnings, last4, currency, type, amount, title, category, date, balance, cardPaymentSide } = alert
   if (/\b(?:summary|statement|prior payment|reversal|reversed|promotional|reminder|credit card bill|offer|invoice|refund|chargeback|requested|dispute|disputed)\b/i.test(subject || ''))
     warnings.push('Check the alert before recording this transaction.')
@@ -92,13 +104,15 @@ export function ingest(data, connection, mail) {
     && (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency === currency) : []
   const account = matches.length === 1 && !matches[0].inactive ? matches[0] : null
   const assetId = account?.id ?? null
+  if(!matches.length)warnings.push('Account not identified. Confirm the account before saving.')
+  if(category==='Refund'||/\b(?:refund(?:ed)?|reversal|reversed|chargeback)\b/i.test(text))warnings.push('Check the original purchase before posting a refund.')
   if (matches.length > 1) warnings.push('Multiple accounts match this alert. Choose the correct account.')
   if (matches.length === 1 && !account) warnings.push('This account is inactive. Choose an active account.')
   if (last4 && !assetId && data.assets.some(a => (a.last4 === last4 || (a.kind === 'Bank' && a.debitLast4 === last4)) && a.currency !== currency))
     warnings.push('Check the account currency.')
   if (date && Date.parse(today) - Date.parse(date) > 7 * 86400000)
     warnings.push('The transaction date is over a week before the alert.')
-  const item = { id: randomUUID(), source: 'gmail', assetId }
+  const item = { id: randomUUID(), source: 'gmail', assetId, ...(alert.reference?{reference:alert.reference}:{}) }
   if ((type||cardPaymentSide) && amount > 0 && date) {
     warnings.push(...warningsFor(data, { ...alert, ...item }, balance))
     if (data.reviews.some(t => t.type === type && t.amount === amount && t.date === date && t.currency === currency))

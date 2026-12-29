@@ -194,7 +194,7 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   mockStore()
   const { ownerId, publicUserId } = await import('../server/login.mjs')
   const { getConnection, load, patchConnection } = await import('../server/storage.mjs')
-  const { begin, finish, status, sync, disconnect } = await import('../server/gmail.mjs')
+  const { begin, finish, status, sync, disconnect, historical } = await import('../server/gmail.mjs')
   const { createHash } = await import('node:crypto')
   const config = {
     APP_URL: 'https://app.example', OWNER_EMAIL: conn.email,
@@ -239,7 +239,12 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
     if (pathname.endsWith('/profile')) return res({ emailAddress: profile })
     if (pathname.endsWith('/messages')) {
       query = searchParams.get('q')
-      return res({ messages: [{ id: '1' }] })
+      return res({ messages: [{ id: searchParams.get('maxResults')==='200'?'past':'1' }] })
+    }
+    if (pathname.endsWith('/messages/past')) {
+      const past=message('past')
+      past.internalDate=String(Date.now()-86400000)
+      return res(past)
     }
     if (pathname.endsWith('/messages/1')) {
       downloads++
@@ -274,7 +279,9 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   await sync(own)
   assert.equal(downloads, 1)
   const row = await load(id)
-  assert.equal(row.data.transactions.length, 1)
+  assert.equal(row.data.transactions.length, 0)
+  assert.equal(row.data.reviews.length,1)
+  assert.match(row.data.reviews[0].warnings.join(' '),/account not identified/i)
   assert.equal(row.revision, initial.revision + 1)
 
   // A different signed-in account cannot redeem the beta account's OAuth
@@ -314,10 +321,21 @@ test('Gmail OAuth, scan, retry and disconnect use one-time state and keep tokens
   assert.deepEqual(await load(id), beforeOwner)
   const afterBeta = await load(betaId)
   assert.equal(afterBeta.revision, beforeBeta.revision + 1)
-  assert.equal(afterBeta.data.transactions.length, 1)
+  assert.equal(afterBeta.data.transactions.length, 0)
+  assert.equal(afterBeta.data.reviews.length, 1)
   assert.equal((await load(otherBetaId)).revision, 1)
   assert.equal((await disconnect(betaUser)).connected, false)
   assert.equal((await status(own)).connected, true)
+  const originalCursor=(await getConnection(id)).last_sync
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date(Date.now()-86400000))
+  await assert.rejects(historical(own,'1999-02-01'),/90 days/)
+  await assert.rejects(historical(own,'2026-02-30'),/90 days/)
+  assert.match(await historical(own,day),/^1 alert/)
+  assert.match(await historical(own,day),/^0 alerts/)
+  assert.equal((await getConnection(id)).last_sync,originalCursor)
+  assert.equal((await getConnection(id)).lease_until,null)
+  assert.equal((await load(id)).data.reviews.length,2)
+  assert.equal((await load(id)).data.transactions.length,0)
   assert.equal((await disconnect(own)).connected, false)
   assert.equal(revoked, 'mock-refresh-token')
 })

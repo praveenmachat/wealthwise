@@ -1,8 +1,10 @@
+import {insights,reportRows} from './insights.mjs'
+import {maturityEstimate} from './positions.mjs'
 import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
 import {shortcutAction} from './launch.mjs'
-import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit,cardStatement} from './ledger.mjs'
+import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit,cardStatement,cardCycle,sameDayCardPayments} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -63,9 +65,9 @@ function sipSummary(s,items){
   return `<div class="shareTotals"><b>${plans.length} active SIP${plans.length===1?'':'s'} · ${s.currency} ${s.mask?'••••':displayMoney(s,sum)} monthly</b><small>Next scheduled date · ${plans.map(p=>p.due).sort()[0]}</small></div>`
 }
 export function navDetails(s,a,native=false){
-  if(!isSip(a))return ''
+  if(a.kind!=='Fund'||a.currency!=='INR')return ''
   const h=a.navHolding
-  if(!h)return '<small>Set AMFI scheme and units for daily NAV valuation</small>'
+  if(!h)return '<small>Link the AMFI scheme and units to track NAV</small>'
   const fmt=n=>s.mask?'••••':esc(String(n))
   const value=n=>s.mask?'••••':money(n,'INR')
   return `<small>${fmt(h.units)} units · NAV ₹${fmt(h.nav)} · ${esc(h.date||'Pending')}</small>`+
@@ -79,13 +81,30 @@ export function sipDetails(s,a,native=false){
     const due=nextSip(p)
     return `<small>${esc(p.status)} SIP · ${code} ${amount}/month${due?' · Next '+esc(due):''}</small>`+
       (native?`<small>Start ${esc(p.start)}${p.end?' · End '+esc(p.end):''}${p.ceased?' · Ceased '+esc(p.ceased):''}</small>`+
-      (p.history||[]).map(h=>`<small>Paid ${esc(h.due)} · confirmed ${esc(h.confirmed)} · ${esc(a.currency)} ${s.mask?'••••':money(h.amount,a.currency)}</small>`).join(''):'')
+      (p.history||[]).map(h=>h.missed?`<small>Missed ${esc(h.due)}</small>`:`<small>Paid ${esc(h.due)} · confirmed ${esc(h.confirmed)} · ${esc(a.currency)} ${s.mask?'••••':money(h.amount,a.currency)}</small>`).join(''):'')
   }).join('')
 }
 export function depositDetails(s,a){
   if(!isDeposit(s.data,a))return ''
   return `<small class="depositDetail">Deposit date · ${a.depositDate?esc(a.depositDate):'Not provided'}</small>`+
     `<small class="depositDetail">Annual interest rate · ${a.interestRate==null?'Not provided':esc(a.interestRate)+'%'}</small>`
+}
+function assetDetails(s,a){
+  const p=a.position
+  if(!p)return ''
+  const cash=n=>s.mask?'••••':esc(a.currency)+' '+money(n,a.currency)
+  const estimate=maturityEstimate(p,a.depositDate,a.interestRate,a.value)
+  const items=[
+    p.maturity&&'Maturity '+esc(p.maturity),
+    estimate!=null&&'Estimated maturity '+cash(estimate),
+    p.grams!=null&&(s.mask?'••••':esc(p.grams))+' g '+esc(p.purity||''),
+    p.nextPremium&&'Premium due '+esc(p.nextPremium)+(p.premium?' · '+cash(p.premium):''),
+    p.expected&&'Collection due '+esc(p.expected),
+    p.invested!=null&&'Invested '+cash(p.invested)+' · Gain / loss '+cash(a.value-p.invested)+(p.invested&&!s.mask?' ('+((a.value-p.invested)/p.invested*100).toFixed(2)+'%)':''),
+    p.purchaseCost!=null&&'Change since purchase '+cash(a.value-p.purchaseCost),
+    p.valuationDate&&'Valued '+esc(p.valuationDate)
+  ]
+  return items.filter(Boolean).map(x=>'<small>'+x+'</small>').join('')
 }
 function displayMoney(s,n){
   if(s.tab==='assets'&&s.currency==='INR'&&!s.exactRupees&&Math.abs(n)>=100000){
@@ -115,11 +134,11 @@ function assetRows(s,assets){
     const debt=items.every(a=>['Loan','Credit card'].includes(a.kind))
     const sum=items.reduce((n,a)=>n+convert(s,balance(s.data,a),a.currency),0)
     const symbol=({__proto__:null,Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card','SIP Funds':'chart','Lump Sum Funds':'chart'})[kind]||'assets'
-    return `<details class="assetGroup" data-debt="${debt}" data-kind="${esc(kind)}"><summary class="row">
+    return `<details class="assetGroup" data-debt="${items.some(a=>balance(s.data,a)*(debt?1:-1)>0)}" data-kind="${esc(kind)}"><summary class="row">
       <span class="symbol ${debt?'peach':'lilac'}">${i(symbol)}</span>
       <span class="grow"><b>${esc(s.data.masters?.some(r=>r.group==='assets'&&r.name===kind)?kind:labels[kind]||kind)}</b><small>${items.length} ${debt?'liabilit'+(items.length===1?'y':'ies'):'asset'+(items.length===1?'':'s')} · ${s.currency}</small></span>
       <strong>${s.mask?'••••':displayMoney(s,sum)}</strong>${i('right',16)}</summary>
-      ${items.every(a=>isSip(a))?sipSummary(s,items)+'<div class="shareTotals"><button class="secondary" data-act="navRefresh">Refresh NAV</button><small>Daily valuation from AMFI · Latest available NAV</small></div>':''}${rows(s,items,true)}</details>`
+      ${items.every(a=>a.kind==='Fund')&&items.some(a=>a.currency==='INR'||isSip(a))?sipSummary(s,items)+'<div class="shareTotals"><button class="secondary" data-act="navRefresh">Refresh NAV</button><small>Latest published AMFI NAV · Refresh to check</small></div>':''}${rows(s,items,true)}</details>`
   }).join('')
 }
 function shareGroup(s,stocks){
@@ -137,10 +156,11 @@ function shareGroup(s,stocks){
     <span class="symbol lilac">${i('chart')}</span><span class="grow"><b>${esc(s.data.masters?.find(r=>r.group==='assets'&&r.id==='Stocks')?.name||'Shares')}</b><small>${stocks.length} holding${stocks.length===1?'':'s'} · ${s.currency}</small></span>
     <strong>${fmt(total)}</strong>${i('right',16)}</summary>
     ${invested===null?'':`<div class="shareTotals"><small>Invested · ${s.currency} ${fmt(invested)}</small><b>Gain / loss · ${gain(total,invested)}</b></div>`}
+    ${stocks.some(a=>a.holding?.exchange==='NSE'&&a.holding?.symbol&&a.currency==='INR')?'<div class="shareTotals"><button class="secondary" data-act="prices">Refresh NSE prices</button><small>Latest available closing prices · INR equities</small></div>':''}
     ${positions.map(({a,h,q,value,cost})=>`<button class="row position" data-act="asset" data-id="${esc(a.id)}">
       <span class="grow"><b>${esc(h?.symbol||a.name)}</b>
       <small>${esc(h?.broker||'')}${q>0?' · '+(s.mask?'••••':esc(String(q)))+' shares':''}</small>
-      ${q>0?`<small>${cost===null?'':'Avg '+fmt(cost/q)+' · '}Price ${fmt(value/q)}</small>`:''}</span>
+      ${q>0?`<small>${cost===null?'':'Avg '+fmt(cost/q)+' · '}Price ${fmt(value/q)}${h?.priceDate?' · '+esc(h.priceDate):''}</small>`:''}</span>
       <span class="positionValue"><b>${fmt(value)}</b>${originalValue(s,a)}${cost===null?'':`<small>${gain(value,cost)}</small>`}</span></button>`).join('')}
     </details>`
 }
@@ -154,6 +174,9 @@ export function cardAccountDetails(s,a){
   if(a?.kind!=='Credit card')return ''
   const statement=cardStatement(s.data,a,today())
   const fmt=n=>esc(a.currency)+' '+(s.mask?'••••':money(n,a.currency))
+  const cycle=cardCycle(a,today()),limit=a.info?.limit,owed=Math.max(0,balance(s.data,a))
+  const history=a.statements||(a.statement?[a.statement]:[])
+  const sameDay=statement&&sameDayCardPayments(s.data,a,statement.date).length
   const dates=[a.info?.billing&&'Billing day '+a.info.billing,a.info?.payment&&'Payment day '+a.info.payment].filter(Boolean)
   const settlements=s.data.transactions.filter(t=>t.assetId===a.id&&t.type==='transferIn'&&t.transferId)
     .map(t=>({t,bank:s.data.assets.find(b=>['Bank','Cash'].includes(b.kind)&&s.data.transactions.some(x=>x.transferId===t.transferId&&x.type==='transferOut'&&x.assetId===b.id))}))
@@ -162,10 +185,15 @@ export function cardAccountDetails(s,a){
     ${statement?`<small class="cardStatementStatus${statement.overdue?' late':''}">${statement.remaining>0?'Statement remaining · '+fmt(statement.remaining)+' · '+(statement.overdue?'Overdue since ':'Due ')+esc(budgetDate(statement.due)):'Statement paid · '+esc(budgetDate(statement.date))}</small>
     ${statement.minimumRemaining>0?`<small>Minimum remaining · ${fmt(statement.minimumRemaining)}</small>`:''}`:'<small>Statement not recorded</small>'}
     ${dates.length?`<small>${esc(dates.join(' · '))}</small>`:''}
+    ${limit>0?`<small>Available credit · ${fmt(Math.max(0,limit-owed))} · ${s.mask?'••••':(100*owed/limit).toFixed(1)+'%'} used</small>`:''}
+    ${cycle.date?`<small>${cycle.date<=today()?'Check statement for':'Next billing date'} ${esc(budgetDate(cycle.date))}${cycle.due?' · Estimated payment '+esc(budgetDate(cycle.due)):''}</small>`:''}
+    ${sameDay?'<small>Payment on billing day · verify timing in Statement settings.</small>':''}
     <div class="cardActions">
       ${a.inactive?'':`<button type="button" class="secondary" data-act="payCard" data-id="${esc(a.id)}">Pay card</button>`}
       <button type="button" class="secondary" data-act="cardSettings" data-id="${esc(a.id)}">Statement settings</button>
     </div>
+    ${history.length?`<details class="cardPaymentHistory"><summary>Statement history (${history.length})</summary>
+      ${history.map(h=>`<div class="cardPaymentItem"><span>${esc(budgetDate(h.date))}<small>Due ${esc(budgetDate(h.due))}</small></span><span>${fmt(h.amount)}</span></div>`).join('')}</details>`:''}
     ${settlements.length?`<details class="cardPaymentHistory"><summary>Payment history (${settlements.length})</summary>
       ${settlements.map(({t,bank})=>`<button class="cardPaymentItem" type="button" data-act="showTransfer" data-id="${esc(t.id)}"><span>${esc(budgetDate(t.date))}<small>${esc(bank.name)}</small></span><span>${fmt(t.amount)}</span>${i('right',15)}</button>`).join('')}</details>`:''}
   </div>`
@@ -179,15 +207,15 @@ export function rows(s,items,asset=false){
       <button type="button" data-act="${asset?'asset':narrowed?'clearFilters':'entry'}" class="textbtn">${asset?'Add an asset':narrowed?'Clear filters':'Add a transaction'} ${i('right',16)}</button></div>`
   }
   return items.map(it=>{
-    const incoming=['income','borrow','collect','transferIn','redemption'].includes(it.type)
+    const incoming=['income','borrow','collect','transferIn','redemption','refund'].includes(it.type)
     const a=asset?it:s.data.assets.find(a=>a.id===it.assetId)
     const icon=asset?({Bank:'account',Cash:'wallet','Credit card':'card',Loan:'card',Stocks:'chart'}[it.kind]||'assets'):incoming?'down':'up'
-    const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.typeId&&masterName(s.data,'types',it.typeId),it.category,it.emiLoanId?'EMI confirmed':'',it.methodId&&masterName(s.data,'methods',it.methodId),a?.name,it.source==='gmail'?'Gmail':it.source==='sms'?'SMS':''].filter(Boolean).join(' · ')
-    const target=['investment','redemption'].includes(it.type)?'investDetails':it.emiLoanId||it.emiDue?'emiDetails':it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'
+    const sub=asset?groupKind(s,it)+(it.last4?' · ••'+it.last4:'')+(it.emi?.due&&it.value?' · Next EMI '+it.emi.due:'')+(it.debitLast4?' · Debit ••'+it.debitLast4:''): [new Date(it.date+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}),it.date>today()?'Scheduled':'',it.typeId&&masterName(s.data,'types',it.typeId),it.category,it.emiLoanId?'EMI confirmed':'',it.methodId&&masterName(s.data,'methods',it.methodId),a?.name,it.source==='gmail'?'Gmail':it.source==='sms'?'SMS':''].filter(Boolean).join(' · ')
+    const target=it.refundOf?'editRefund':['investment','redemption'].includes(it.type)?'investDetails':it.emiLoanId||it.emiDue?'emiDetails':it.transferId?'showTransfer':it.agreement||it.agreementId?'agreement':asset?'asset':'entry'
     const linked=!asset&&financeMode(it)
     const row=`<button class="row" data-act="${target}" data-id="${esc(it.agreementId||it.id)}">
       <span class="symbol ${asset?'lilac':incoming?'mint':'peach'}">${i(icon)}</span>
-      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it):''}</span>
+      <span class="grow"><b>${esc(asset?it.name:it.title)}</b><small>${esc(sub)}</small>${asset?sipDetails(s,it)+navDetails(s,it)+depositDetails(s,it)+assetDetails(s,it):''}</span>
       ${asset&&it.currency!==s.currency?'<span class="positionValue">':''}
       <strong class="${!asset&&incoming?'green':''}">${asset||cashFlowType(it)==='writeOff'?'':incoming?'+':'−'}${s.mask?'••••':displayMoney(s,convert(s,asset?balance(s.data,it):it.amount,it.currency))}</strong>${asset&&it.currency!==s.currency?originalValue(s,it)+'</span>':''}${target==='entry'?'<span class="editLabel">Edit</span>':asset&&it.kind==='Loan'&&!it.agreement?'<span class="editLabel">Edit loan</span>':linked?'':i('right',15)}
     </button>`
@@ -224,7 +252,7 @@ export function loanFields(data,a){
   const account=active.some(b=>b.id===plan?.account)?plan.account:[...(plan?.history||[])].reverse().find(h=>active.some(b=>b.id===h.account))?.account||''
   const field=(key,label,value,attrs)=>`<label>${label}<input name="${key}" value="${esc(value)}" ${attrs}></label>`
   return `<section id="loanFields" class="stack loanSettings" hidden aria-label="Loan repayment settings">
-    ${a?.value>0&&plan?.due&&plan.due<=today()?`<button type="button" class="secondary" data-act="emi" data-id="${esc(a.id)}">Confirm EMI payment</button>`:''}
+    ${a?.value>0&&plan?.due?`<button type="button" class="secondary" data-act="emi" data-id="${esc(a.id)}">${plan.due>today()?'Pay early or settle':'Confirm EMI payment'}</button>`:''}
     ${plan?'<input type="hidden" name="emiEnabled" value="on">':'<label class="check"><input type="checkbox" name="emiEnabled"> Track monthly EMI</label>'}
     <div id="emiSettings" class="stack" ${plan?'':'hidden'}>
       <h3>EMI settings</h3>
@@ -262,10 +290,17 @@ export function loanConfirmBalance(a){
 export function emiHistory(data,a){
   if(!a?.emi)return ''
   const history=a.emi.history||[]
-  const status=a.value&&a.emi.due?'Monthly EMI '+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'
-  return `<p>${esc(status)}</p>${history.length?`<section class="loanHistory" aria-label="EMI payment history"><h3>EMI payment history</h3>${[...history].reverse().map(h=>{
+  const known=history.filter(h=>h.transactionId&&(a.emi.receipts?.[h.transactionId]?.mode||emiBalanceMode(a))!=='scheduled')
+  const sum=key=>known.reduce((total,h)=>total+Math.round(h[key]*100),0)
+  const reduced=sum('before')-sum('after')
+  const charges=known.reduce((total,h)=>total+Math.max(0,Math.round(h.amount*100)-Math.round(h.before*100)+Math.round(h.after*100)),0)
+  const rebates=reduced+charges-sum('amount')
+  const breakdown=known.length?'<small>Linked principal-based payments · Principal reduction '+a.currency+' '+money(reduced/100,a.currency)+' · Interest, profit or fees '+a.currency+' '+money(charges/100,a.currency)+
+    (rebates?' · Settlement rebate '+a.currency+' '+money(rebates/100,a.currency):'')+'</small>':''
+  const status=a.value&&a.emi.due?(a.emi.partDue?'Partial EMI remaining ':'Monthly EMI ' )+a.currency+' '+money(installment(a),a.currency)+' · Next '+a.emi.due+' · '+a.emi.left+' remaining':'No scheduled balance'
+  return `<p>${esc(status)}</p>${breakdown}${history.length?`<section class="loanHistory" aria-label="EMI payment history"><h3>EMI payment history</h3>${[...history].reverse().map(h=>{
     const account=data.assets.find(b=>b.id===h.account)
-    return `<div class="line"><div><b>EMI · ${esc(h.due)}</b><small>Confirmed ${esc(h.confirmed)}</small>
+    return `<div class="line"><div><b>${h.purpose==='extra'?'Extra payment':h.purpose==='partial'?'Partial EMI':h.purpose==='settlement'?'Settlement':'EMI'} · ${esc(h.due)}</b><small>Confirmed ${esc(h.confirmed)}</small>
       ${h.transactionId?`<small>${esc(h.date)} · ${a.currency} ${money(h.amount,a.currency)} · ${esc(account?.name||'Linked account')}</small>`:'<small>Expense not linked · loan already updated</small>'}</div>
       <button type="button" class="textbtn" data-act="${h.transactionId?'emiDetails':'emiExpense'}" data-id="${esc(h.transactionId||a.id)}" data-due="${esc(h.due)}">${h.transactionId?'View transaction':'Record expense'}</button></div>`
   }).join('')}</section>`:''}`
@@ -274,10 +309,17 @@ export function emiDetailsBody(data,t){
   const loan=data.assets.find(a=>a.id===t.emiLoanId)
   const account=data.assets.find(a=>a.id===t.assetId)
   const entry=loan?.emi?.history?.find(h=>h.transactionId===t.id)
+  const receipt=loan?.emi?.receipts?.[t.id]
+  const reduction=entry?Math.round(entry.before*100)-Math.round(entry.after*100):0
+  const charges=Math.round(t.amount*100)-reduction
+  const breakdown=entry&&(receipt?.mode||emiBalanceMode(loan))!=='scheduled'?
+    `<small>${receipt?.automatic&&entry.purpose!=='settlement'?'Estimated principal reduction':'Principal reduction'} · ${esc(t.currency)} ${money(reduction/100,t.currency)} · ${charges<0?'Settlement rebate':'Interest, profit or fees'} ${esc(t.currency)} ${money(Math.abs(charges)/100,t.currency)}</small>`:''
   return `<div class="stack"><b>${esc(t.title)}</b><p>${esc(t.date)} · ${esc(t.currency)} ${money(t.amount,t.currency)} · ${esc(account?.name||'No account')}</p>
     <small>Loan · ${esc(loan?.name||'EMI')} · Scheduled ${esc(t.emiDue)}</small>
     ${entry?`<small>Loan balance after payment · ${esc(t.currency)} ${money(entry.after,t.currency)}</small>`:''}
-    <small>This expense is linked to the confirmed EMI. It cannot be edited or deleted as an ordinary transaction.</small>
+    ${breakdown}
+    ${entry&&loan.emi.history.at(-1)===entry?`<button type="button" class="primary" data-act="editEmi" data-id="${esc(t.id)}">Edit payment</button>
+      <button type="button" class="danger" data-act="reverseEmi" data-id="${esc(t.id)}">Reverse payment</button>`:'<small>Correct newer payments first to preserve subsequent balances and interest.</small>'}
     <button type="button" class="secondary" data-act="close">Close</button></div>`
 }
 // Recently confirmed instalments from older versions may have no expense
@@ -309,14 +351,15 @@ function investingPanel(s,t,fmt){
     ${unknown?'<small>Excludes sales with unknown cost.</small>':''}
     ${link('','Monthly surplus',surplus)}
     <div class="line"><small>Savings rate · ${rate(t.income-t.expense)}</small><small>Investment rate · ${rate(values.paid)}</small></div>
-    <small>Surplus = Remaining − contributions + redemptions.</small></section>`
+    <small>Surplus = Remaining − contributions + redemptions. Remaining is monthly cash flow before investments. Use Budget until payday for spendable cash.</small>
+    ${s.fx?'<small>Past months use the displayed exchange rates from '+esc(s.fx.date)+'.</small>':''}</section>`
 }
 function overview(s,t,assets,fmt){
   const month=monthName(s.month)
   const spending=new Map(),due=[]
   for(const tx of transactions(s)){
-    if(cashFlowType(tx)!=='expense')continue
-    spending.set(tx.category,(spending.get(tx.category)||0)+convert(s,tx.amount,tx.currency))
+    if(tx.date>today()||cashFlowType(tx)!=='expense')continue
+    spending.set(tx.category,(spending.get(tx.category)||0)+convert(s,tx.type==='refund'?-tx.amount:tx.amount,tx.currency))
   }
   const categories=[...spending].sort((a,b)=>b[1]-a[1])
   const reminder=(tab,target,id,label,plan='')=>due.push(`<button class="dashLine" data-tab="${tab}" data-target="${target}" data-id="${esc(id)}" data-plan="${plan}"><span>${esc(label)}</span>${i('right',16)}</button>`)
@@ -325,6 +368,12 @@ function overview(s,t,assets,fmt){
     if(!s.fx&&a.currency!==s.currency&&a.kind!=='Fund')continue
     if(a.emi?.due&&a.value>0&&a.emi.due<=now)reminder('assets','emi',a.id,a.name+' · EMI due '+a.emi.due+' · '+s.currency+' '+fmt(convert(s,installment(a),a.currency)))
     if(a.agreement&&a.value>0&&a.agreement.due<=now)reminder('flow','agreement',a.id,a.name+' · '+(a.kind==='Loan'?'Pay':'Collect')+' · '+a.agreement.due)
+    for(const [k,title] of [['maturity','Matures'],['nextPremium','Premium due'],['expected','Collect']]){
+      const date=a.position?.[k]
+      if(date&&(a.value>0||k==='nextPremium')&&Date.parse(date)-Date.parse(now)<=30*86400000){
+        due.push(`<button class="dashLine" data-act="asset" data-id="${esc(a.id)}"><span>${esc(a.name)} · ${title} ${esc(date)}</span>${i('right',16)}</button>`)
+      }
+    }
     if(a.kind==='Fund')for(const [j,p] of (a.sips||[]).entries()){
       if(sipDue(p))reminder('assets','sip',a.id,a.name+' · SIP due '+p.due+' · '+a.currency+' '+(s.mask?'••••':money(p.amount,a.currency)),j)
       else if(sipNeedsSetup(p))reminder('assets','sipSetup',a.id,a.name+' · Set SIP payment reminder',j)
@@ -345,11 +394,12 @@ function overview(s,t,assets,fmt){
     ${monthlyTotals(s,t,fmt)}
     ${emiExpenseAttention(assets)}
     ${upcomingPanel(s,fmt,true)}
+    ${insights(s,today(),fmt,esc,money)}
     <div class="grid lower overview"><div class="dashStack">
       ${trend(s,fmt)}${investingPanel(s,t,fmt)}
       <section class="card"><div class="line"><h2>Spending by category</h2><button class="textbtn" data-tab="flow" data-filter="expense" data-target="entries">View all ${i('right',16)}</button></div>
       <small>${month} · ${s.currency}</small>
-      ${categories.slice(0,6).map(([name,v])=>`<button class="dashLine spend" data-tab="flow" data-filter="expense" data-category="${esc(name)}" data-target="entries"><span>${esc(name)}</span><b>${fmt(v)}</b>${i('right',16)}<span class="spendBar" style="width:${s.mask||!t.expense?0:100*v/t.expense}%"></span></button>`).join('')||'<p>No expenses recorded for this month.</p>'}</section>
+      ${categories.slice(0,6).map(([name,v])=>`<button class="dashLine spend" data-tab="flow" data-filter="expense" data-category="${esc(name)}" data-target="entries"><span>${esc(name)}</span><b>${fmt(v)}</b>${i('right',16)}<span class="spendBar" style="width:${s.mask||t.expense<=0?0:Math.min(100,Math.max(0,100*v/t.expense))}%"></span></button>`).join('')||'<p>No expenses recorded for this month.</p>'}</section>
     </div><div class="dashStack">
       ${due.length?'<section class="card"><h2>Needs attention</h2>'+due.join('')+'</section>':''}
       ${allocation(s,assets,fmt)}
@@ -368,7 +418,7 @@ function trend(s,fmt){
     <div class="metrics"><button data-tab="flow" data-target="entries" data-filter="income"><small><span class="dot"></span>Income</small></button>
     <button data-tab="flow" data-target="entries" data-filter="expense"><small><span class="dot orange"></span>Expenses</small></button></div>
     <div class="graph">${periods.map((m,j)=>`<button data-tab="flow" data-target="entries" data-act="period" data-month="${m}" aria-label="${monthName(m)}, income ${fmt(stats[j].income)}, expenses ${fmt(stats[j].expense)}" title="${monthName(m)} · +${fmt(stats[j].income)} / −${fmt(stats[j].expense)}">
-      <span class="bars">${['income','expense'].map(k=>`<span style="height:${s.mask||!max?0:100*stats[j][k]/max}%"></span>`).join('')}</span>${monthName(m,'short')}</button>`).join('')}
+      <span class="bars">${['income','expense'].map(k=>`<span style="height:${s.mask||max<=0?0:Math.max(0,100*stats[j][k]/max)}%"></span>`).join('')}</span>${monthName(m,'short')}</button>`).join('')}
       ${!max||s.mask?`<span class="emptyGraph">${s.mask?'Amounts hidden':'No activity in this period'}</span>`:''}
     </div></section>`
 }
@@ -425,7 +475,7 @@ function imports(s){
   const mode=mail?.unavailable?'Unavailable':mail?.lastError?'Check sync':
     !mail?.connected?'Connect':typeof mail.auto!=='boolean'?'Connected':mail.auto?'Auto-save':'Review only'
   const detail=problem?'Check Gmail sync':!mail?.connected?'Connect bank alerts':
-    mode+' · '+(mail.hasMore?'Catching up':'Every 15 min')
+    mode+' · '+(mail.hasMore?'Catching up':mail.automaticScans?'Every 15 min':'Scan manually')
   const cards=[
     ['sms','Paste SMS','Bank or credit card alert','Bank alert','mint'],
     ['image','Scan image','Paste or upload a receipt','Receipt','lilac'],
@@ -438,7 +488,8 @@ function imports(s){
 export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&(s.fx||x.currency===s.currency)).sort((a,b)=>b.date.localeCompare(a.date))
 export function filtered(s){
   const q=s.q.trim().toLowerCase()
-  return transactions(s).filter(t=>(!s.category||t.category===s.category)&&(!s.filter||s.filter===(['income','expense'].includes(s.filter)?cashFlowType(t):t.type))&&[t.title,t.category,t.source,t.typeId&&masterName(s.data,'types',t.typeId),t.methodId&&masterName(s.data,'methods',t.methodId),s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
+  const list=s.detailFilter?.from||s.detailFilter?.to?s.data.transactions.filter(t=>s.fx||t.currency===s.currency).sort((a,b)=>b.date.localeCompare(a.date)):transactions(s)
+  return reportRows(s,list).filter(t=>(!s.category||t.category===s.category)&&(!s.filter||s.filter==='transfer'&&t.transferId||s.filter==='scheduled'&&t.date>today()||s.filter===(['income','expense'].includes(s.filter)?cashFlowType(t):t.type))&&[t.title,t.category,t.source,t.typeId&&masterName(s.data,'types',t.typeId),t.methodId&&masterName(s.data,'methods',t.methodId),s.data.assets.find(a=>a.id===t.assetId)?.name].join(' ').toLowerCase().includes(q))
 }
 export function screen(s){
   const t=summary(s,s.month),assets=s.data.assets.filter(a=>s.fx||a.currency===s.currency)
@@ -468,7 +519,9 @@ export function screen(s){
     ${n?`<button class="callout" data-act="reviews">${i('mail')}${n} Gmail ${n===1?'alert needs':'alerts need'} review ${i('right')}</button>`:''}
     <div class="flowColumns">${upcomingPanel(s,fmt)}
     <section class="card entries"><div class="line"><h2>Transactions</h2><div class="line"><button class="textbtn" data-act="sipReview" aria-label="Review SIP expenses · All months"><span class="wide">Review SIP expenses · All months</span><span class="mobile">Review SIPs</span></button></div></div><div class="line filters"><label>${i('search',18)}<input type="search" placeholder="Search entries" id="search" value="${esc(s.q)}" aria-label="Search transactions"></label>
-      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Money lent'],['borrow','Money borrowed'],['collect','Principal received'],['repay','Principal paid']],s.filter)}</select></div>
+      <select id="filter" aria-label="Type">${options([['','All types'],['income','Income'],['expense','Expenses'],['investment','Investments'],['redemption','Investment Redemptions'],['lend','Money lent'],['borrow','Money borrowed'],['collect','Principal received'],['repay','Principal paid'],['transfer','Transfers'],['scheduled','Scheduled']],s.filter)}</select></div>
+      <div class="line reportTools"><button class="textbtn" data-act="reporting">Filters &amp; reports</button><button class="textbtn" data-act="journal">Import history</button></div>
+      ${s.detailFilter?`<button class="textbtn" data-act="resetReports">Clear filters · ${esc(s.detailFilter.from||s.detailFilter.to?(s.detailFilter.from||'Start')+' – '+(s.detailFilter.to||'Latest'):s.month)} ×</button>`:''}
       ${s.category?`<button class="textbtn" data-act="clearCategory">Clear category · ${esc(s.category)} ×</button>`:''}<div id="results">${rows(s,filtered(s))}</div></section></div>${financePanel(s,assets,fmt)}`}
     ${!asset?principalMovements(s,t,fmt):''}
     <footer>${i('lock',14)} Private workspace <span>·</span> ${s.currency} ${s.fx?`· ${s.cachedFx?"Cached rates":"Rates"} ${esc(s.fx.date)} · <a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>`:"only"} <span>·</span><button class="textbtn" data-act="install">Install app</button></footer></main>`
@@ -490,7 +543,8 @@ export function agreementBody(data,a){
         <b>${a.value?'Outstanding '+a.currency+' '+money(a.value,a.currency):'Closed'}</b>
       </div>${action('editAgreement','Edit loan')}
     </div>
-    ${!a.value?'':`<div class="agreementActions">${borrow?action('repay','Make repayment'):action('collect','Receive repayment')+action('loss','Write off')}</div>`}
+    ${g.instalment?'<small>Monthly principal · '+a.currency+' '+money(g.instalment,a.currency)+'</small>':''}
+    ${!a.value?action('lateInterest','Record late interest'):`<div class="agreementActions">${borrow?action('repay','Make repayment'):action('collect','Receive repayment')+action('loss','Write off')}</div>`}
     ${history.length?`<section class="loanHistory"><h3>History</h3>${history.map(t=>{
       const mode=financeMode(t),account=data.assets.find(b=>b.id===t.assetId)
       return `<div class="line">
@@ -531,7 +585,7 @@ function upcomingPanel(s,fmt,preview=false){
   const native=r=>esc(r.currency)+' '+(s.mask?'••••':money(r.amount,r.currency))
   function payment(r){
     const asset=s.data.assets.find(a=>a.id===r.id)
-    const late=r.due&&r.due<now
+    const late=r.due&&r.due<now&&!r.estimated
     const info=[r.balanceKind==='other'?'Other card balance':r.balanceKind==='statementFuture'?'Statement beyond 30 days':labels[r.kind]]
     if(r.balanceKind==='unknown')info.push(r.estimated?'Estimated payment day':'Statement not recorded')
     else if(r.estimated)info.push('Estimated')
@@ -571,6 +625,8 @@ function upcomingPanel(s,fmt,preview=false){
     <div class="paymentTotal"><small>Next 30 days${overdue?' + overdue':''}</small>${total==null?'<small>Rates unavailable</small>':'<strong>'+s.currency+' '+fmt(total)+'</strong>'}</div>
     <div class="paymentList">${rows.slice(0,3).map(payment).join('')||'<p>No payments scheduled in the next 30 days.</p>'}</div>
     ${!preview&&more>0?`<details class="paymentMore"><summary>${more} more payment${more===1?'':'s'}</summary>${rows.slice(3).map(payment).join('')}</details>`:''}
+    ${cards.filter(r=>r.estimated&&r.due&&r.due<=schedule.through).map(r=>
+      `<button type="button" class="callout" data-act="cardSettings" data-id="${esc(r.id)}">${i('card')} ${esc(r.name)} · Estimated payment day ${esc(budgetDate(r.due))} · Verify statement ${i('right')}</button>`).join('')}
     ${!preview&&cards.length?`<details class="cardBalances"><summary>Credit card balances (${cards.length})</summary>
       <small>Unverified balances, other card spending and statements due after 30 days are shown separately. Only recorded statements due within 30 days or overdue enter the scheduled total.</small>
       ${cards.map(payment).join('')}</details>`:''}

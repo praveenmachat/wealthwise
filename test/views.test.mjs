@@ -6,6 +6,9 @@ import { randomUUID } from 'node:crypto'
 import { emptyState } from '../web/ledger.mjs'
 import { screen, login, shift, filtered, today, emiHistory, emiDetailsBody } from '../web/views.mjs'
 
+// Fixed reporting date so all January and February fixtures have posted.
+test.before(()=>test.mock.timers.enable({apis:['Date'],now:Date.parse('2027-03-03T08:00:00Z')}))
+test.after(()=>test.mock.timers.reset())
 function state(overrides = {}) {
   const bank = { id: randomUUID(), name: 'Current & savings', last4: '0456', kind: 'Bank', value: 500, currency: 'AED' }
   const debt = { id: randomUUID(), name: 'Card', last4: '1234', kind: 'Credit card', value: 125, currency: 'AED' }
@@ -252,9 +255,9 @@ test('foreign assets show their original value only when visible and converted',
 test('Gmail import mode and failures are visible on mobile and desktop', () => {
   for(const tab of ['flow']){
     for(const [mail,compact,detail] of [
-      [{connected:true},'Connected','Connected · Every 15 min'],
-      [{connected:true,auto:true},'Auto-save','Auto-save · Every 15 min'],
-      [{connected:true,auto:false},'Review only','Review only · Every 15 min'],
+      [{connected:true},'Connected','Connected · Scan manually'],
+      [{connected:true,auto:true,automaticScans:true},'Auto-save','Auto-save · Every 15 min'],
+      [{connected:true,auto:false,automaticScans:false},'Review only','Review only · Scan manually'],
       [{connected:true,auto:true,lastError:'Expired'},'Check sync','Check Gmail sync'],
       [{connected:false},'Connect','Connect bank alerts'],
       [{unavailable:true},'Unavailable','Check Gmail sync']
@@ -391,7 +394,8 @@ test('scheduled payments follow Dubai today, independent of saved salary dates a
   const before=structuredClone(s.data)
   for(const tab of ['home','flow']){
     const doc=dom(screen({...s,tab}))
-    assert.doesNotMatch(doc.body.textContent,/salary date|payday|daily allowance|Already paid/i)
+    assert.doesNotMatch(doc.querySelector('.upcoming').textContent,/salary date|payday|daily allowance|Already paid/i)
+    assert.equal(!!doc.querySelector('.payday'),tab==='home')
     assert.equal(doc.querySelector('.upcoming img'),null)
     assert.ok(doc.querySelector('.upcoming .paymentRow[data-act="commitments"]'))
     assert.match(doc.querySelector('.upcoming').textContent,/Rent <img>/)

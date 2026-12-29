@@ -1,9 +1,15 @@
+import {openFeature,sendReminder} from './feature-ui.mjs'
+import {candidates,suggestCategory,billFor} from './operations.mjs'
+import {movementForms} from './movement-ui.mjs'
+import {principalDue} from './ledger.mjs'
+import {profileEditor,readDetails,duplicateAsset,sipAccounts} from './position-forms.mjs'
+import {profileType,profiles,reverseTrade} from './positions.mjs'
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,emiDuplicateMatches,cardPaymentCandidates,cardPaymentDuplicateMatches,cardPaymentReviewSide,cardStatement,monthlyDate,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiBeforePayment,emiEligible,emiCandidates,emiDuplicateMatches,cardPaymentCandidates,cardPaymentDuplicateMatches,cardPaymentReviewSide,cardStatement,sameDayCardPayments,monthlyDate,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
 import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody,loanFields,loanConfirmBalance,emiBookingDefaults} from './views.mjs'
 import {icon} from './icons.mjs'
-import {parseAlert} from './parse.mjs'
+import {parseAlert,parseCardStatement} from './parse.mjs'
 import {readImage} from './ocr.mjs'
 import {DEFAULT_TAB,shortcutFromQuery,dispatchShortcut} from './launch.mjs'
 
@@ -25,7 +31,7 @@ function notify(message){
 function signedOut(reason=''){
   sessionEpoch++;modalSerial++;formSubmit=null
   modalReturnFocus=null
-  s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab=DEFAULT_TAB;s.mask=false
+  s.detailFilter=null;s.data=null;s.mail=null;s.email=null;s.accountId=null;s.revision=null;s.q='';s.category='';s.filter='';s.tab=DEFAULT_TAB;s.mask=false
   clearTimeout(noticeTimer);toast.hidden=true;toast.textContent=''
   sheet.close();inside.replaceChildren()
   root.innerHTML=login(reason,pendingShortcut)
@@ -170,38 +176,46 @@ async function reload(){
   // Include email to tell legacy tabs to clear themselves too. Current tabs compare account IDs.
   if(first&&row.data.preferredCurrency)s.currency=row.data.preferredCurrency
   if(first)sessionChannel?.postMessage({accountId:s.accountId,email:s.email})
+  void sendReminder(s)
   void refreshFx()
   draw()
   try{s.mail=await api('gmail',{action:'status'});draw()}catch(e){
     if(e.status!==401){s.mail={unavailable:true};draw();notify('Gmail settings are temporarily unavailable.')}
   }
 }
-async function recheckSession(){
-  const accountId=s.accountId
-  if(!accountId||document.visibilityState==='hidden')return
-  try{await api('ledger')}catch{
-    if(s.accountId===accountId)signedOut('Could not verify this account. Sign in to continue.')
-  }
+async function resume(){
+  if(!s.accountId||document.hidden||busy)return
+  if(!sheet.open)return run(reload)
+  try{
+    const latest=await api('ledger')
+    if(sheet.open&&latest.revision!==s.revision)notify('New changes arrived. Reopen this form after refreshing before you save.')
+  }catch(e){if(e.status!==401)notify('Offline or unavailable. Reconnect before saving.')}
 }
-document.addEventListener('visibilitychange',()=>{void recheckSession()})
-window.addEventListener('pageshow',event=>{if(event.persisted)void recheckSession()})
+document.addEventListener('visibilitychange',()=>void resume())
+window.addEventListener('pageshow',e=>{if(e.persisted)void resume()})
 async function save(action){
   apply(s.data,action)
   const row=await api('ledger',{revision:s.revision,action})
   Object.assign(s,row)
+  if(['invest','moveSips','transfer','refund','finance','cardPayment'].includes(action.op))s.detailFilter=null
   if(action.op==='invest'||action.op==='moveSips'){
     if(action.date)s.month=action.date.slice(0,7)
     s.filter=action.type||'investment';s.category='';s.q=''
   }
-  if(action.item||action.op==='editFinance'){
+  if(action.item||action.op==='editFinance'||action.op==='bookBill'){
+    s.detailFilter=null
     const date=action.item?.date||action.date
     if(date)s.month=date.slice(0,7)
     s.q='';s.category='';s.filter=''
   }
-  if(['emi','emiExpense'].includes(action.op)){
+  if(['emi','emiExpense','editEmi'].includes(action.op)){
+    s.detailFilter=null
     s.tab='flow';s.month=action.payment.date.slice(0,7);s.filter='expense';s.q='';s.category=''
     const loan=s.data.assets.find(a=>a.id===action.id)
     if(!s.fx&&loan)s.currency=loan.currency
+  }
+  if(['transfer','refund','finance'].includes(action.op)){
+    s.tab='flow';s.month=action.date.slice(0,7);s.filter='';s.category='';s.q=''
   }
   if(action.op==='cardPayment'){
     s.tab='flow';s.month=action.date.slice(0,7);s.filter='';s.q='';s.category=''
@@ -209,16 +223,29 @@ async function save(action){
     if(!s.fx&&card)s.currency=card.currency
   }
   // A reviewer can work through a queue without reopening it after every alert.
-  const reviewing=action.op==='dismiss'||action.op==='transaction'&&action.reviewId||action.op==='invest'&&action.review||action.op==='cardPayment'&&action.reviewIds?.length
+  const reviewing=action.op==='cardSettings'&&action.reviewId||action.op==='dismiss'||action.op==='transaction'&&action.reviewId||action.op==='invest'&&action.review||action.op==='cardPayment'&&action.reviewIds?.length
   if(reviewing){draw();reviewList()}
   else{sheet.close();draw()}
   if(['emi','emiExpense'].includes(action.op)){
+    const active=s.data.assets.find(a=>a.id===action.id)
+    if(action.op==='emi'&&active?.emi?.partDue)return notify('Partial payment recorded. The remaining instalment is still due.')
+    if(action.purpose==='extra')return notify('Additional payment recorded. The next EMI date is unchanged.')
+    if(action.purpose==='settlement')return notify('Settlement recorded. Loan closed.')
     const expense=action.payment.existing?'linked':'recorded'
     return notify(action.op==='emi'?'EMI confirmed · expense '+expense+' · loan updated.':'EMI expense '+expense+' · loan unchanged.')
   }
+  if(action.op==='editEmi')return notify('EMI payment corrected. Bank balance and loan updated.')
+  if(action.op==='reverseEmi')return notify('Payment reversed. Previous loan balance and schedule restored.')
   if(action.op==='cardPayment')return notify(action.matchId?'Existing card payment matched · no duplicate transfer.':action.editId?'Card payment corrected · balances updated.':'Card payment recorded · balances updated.')
   if(action.op==='removeCardPayment')return notify('Card payment removed · both balance effects reversed.')
+  if(['restartSip','undoMissedSip','renewDeposit'].includes(action.op))return notify(action.op==='renewDeposit'?'Deposit renewed.':'SIP schedule updated.')
+  if(['stockAction','missSip','editInvestment','reverseInvestment'].includes(action.op))return notify(({stockAction:'Share quantity and average cost adjusted.',missSip:'Missed instalment saved. No debit recorded.',editInvestment:'Investment corrected.',reverseInvestment:'Investment reversed.'})[action.op])
+  if(action.op==='refund')return notify('Refund saved · spending updated.')
+  if(['removeTransfer','removeRefund','removeFinance'].includes(action.op))return notify('Posting reversed · balances updated.')
   if(action.op==='cardSettings')return notify('Card settings saved.')
+  if(['bookBill','unlinkBill','bulkCategory','mergeCategory','matchAlert','restoreAlert','resolveMismatch','limitCategory','paydaySetup'].includes(action.op))return notify(({
+    bookBill:'Payment linked and schedule updated.',unlinkBill:'Due date reopened. Transaction retained.',matchAlert:'Alert matched to existing entry.',restoreAlert:'Alert returned to review.',resolveMismatch:'Discrepancy marked resolved.'
+  })[action.op]||'Changes saved.')
   if(action.op.startsWith('budget'))return notify('Commitments updated. No transaction was added.')
   if(action.op==='editFinance')return notify('Changes saved. Balances updated.')
   notify(action.op==='invest'?'Investment and account updated.':action.op==='moveSips'?action.ids.length+' expenses moved in place.':action.op==='undoSip'?'Expense restored.':action.op==='transfer'?'Transfer recorded.':action.op==='preference'?'Preference saved.':action.op==='finance'?'Lending & Borrowing updated.':action.op==='assetCategory'?'Category saved. Choose it under Type when adding or editing an asset.':action.op==='sip'?'SIP payment confirmed. Fund and schedule updated.':action.op==='sipSetup'?'SIP reminder saved.':action.op==='snapshot'?'Assets saved.':action.op==='asset'?'Asset saved.':action.op==='transaction'?'Transaction saved.':action.op==='dismiss'?'Alert dismissed.':'Entry removed.')
@@ -233,6 +260,7 @@ const erase=(act,key,title)=>`<button type="button" data-act="${act}" data-id="$
 const cardMoney=(n,a)=>a.currency+' '+money(n,a.currency)
 const isPayingAccount=a=>a&&['Bank','Cash'].includes(a.kind)&&!a.inactive
 const getAsset=key=>s.data.assets.find(a=>a.id===key)
+const {transferForm,refundForm,financeMatches,checkDraft}=movementForms({s,modal,select,input,btn,amount,id,save,getAsset,erase,cardPaymentForm})
 function cardPair(key){
   const t=s.data.transactions.find(t=>t.id===key||t.transferId===key)
   if(!t?.transferId)return null
@@ -258,9 +286,20 @@ function cardHint(t,kind){
   const matches=s.data.assets.filter(a=>!a.inactive&&a.currency===t?.currency&&(kind==='Credit card'?a.kind===kind:isPayingAccount(a))&&last&&(a.last4===last||a.debitLast4===last))
   return matches.length===1?matches[0].id:''
 }
-function cardSettingsForm(a){
+function reviewCardBill(bill){
+  const cards=s.data.assets.filter(a=>a.kind==='Credit card'&&bill.currency===a.currency&&
+    (!bill.last4||a.last4===bill.last4)&&(!bill.assetId||bill.assetId===a.id))
+  if(cards.length===1&&(bill.assetId||bill.last4))return cardSettingsForm(cards[0],bill)
+  modal('Review credit card statement',`<form>
+    <b>${esc(bill.currency)} ${money(bill.amount,bill.currency)} · Due ${esc(bill.due)}</b>
+    ${cards.length?select('card','Confirm credit card',[['','Select card'],...cards.map(a=>[a.id,a.name])],'')+btn('Review statement'):
+      '<small>Add the matching card with its currency and last four digits in Assets first.</small>'}
+    ${bill.id?erase('dismiss',bill.id,'Dismiss alert')+btn('Back to alerts','reviews','secondary'):btn('Cancel','close','secondary')}
+  </form>`,f=>cardSettingsForm(cards.find(a=>a.id===f.card),bill))
+}
+function cardSettingsForm(a,bill=null){
   if(a?.kind!=='Credit card')throw Error('Choose a credit card.')
-  const stmt=a.statement
+  const stmt=bill||a.statement
   const payers=s.data.assets.filter(b=>isPayingAccount(b)&&b.currency===a.currency)
   const cycle=()=>{
     const form=$('#cardSettings'),e=form.elements
@@ -268,15 +307,21 @@ function cardSettingsForm(a){
     if(b>=1&&b<=31){
       let date=monthlyDate(today(),b,0)
       if(date>today())date=monthlyDate(today(),b,-1)
+      if(e.statementDate.value!==date){
+        e.statementAmount.value=''
+        e.statementMinimum.value=''
+      }
       e.statementDate.value=date
       if(p>=1&&p<=31){
         let due=monthlyDate(date,p,0)
         if(due<=date)due=monthlyDate(date,p,1)
         e.statementDue.value=due
       }
+      sameDay()
     }
   }
-  modal('Edit credit card',`<form id="cardSettings">
+  modal(bill?'Review credit card statement':'Edit credit card',`<form id="cardSettings">
+    ${bill?'<small>Verify the card, amount and dates. Saving a statement records no transfer or expense.</small>':''}
     <b>${esc(a.name)}</b><small>Current outstanding · ${esc(cardMoney(balance(s.data,a),a))}</small>
     <div class="pair">${input('billing','Monthly billing date (day)',a.info?.billing??'','type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="e.g. 15"')}${input('payment','Monthly payment date (day)',a.info?.payment??'','type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="e.g. 5"')}</div>
     <small>These dates repeat monthly; a shorter month uses its last day.</small>
@@ -287,18 +332,34 @@ function cardSettingsForm(a){
       <button type="button" class="textbtn" id="latestCardCycle">Use latest billing cycle</button>
       ${input('statementAmount','Billed amount ('+a.currency+')',stmt?.amount??'',amount.replace('required','')+' min="0"')}
       ${input('statementMinimum','Minimum due (optional)',stmt?.minimum??'',amount.replace('required','')+' min="0"')}
-      <small>Use the billed amount on the statement (not the current card balance). Payments dated after the statement reduce its remaining amount automatically.</small>
+      <small>Enter the billed amount. Payments made after the statement date reduce it automatically. Each new date adds a statement to history.</small>
+      <div id="statementSameDay" class="stack" hidden></div>
     </section>
-    ${btn('Save card settings')}
+    ${btn(bill?'Save verified statement':'Save card settings')}
+    ${bill?.id?erase('dismiss',bill.id,'Dismiss alert'):''}
     <button type="button" class="secondary" data-act="asset" data-id="${esc(a.id)}">Edit account details</button>
   </form>`,async f=>{
     const num=k=>f[k]?.trim()?Number(f[k]):null
     const track=$('#cardSettings').elements.track.checked
     if(track&&(!f.statementDate||!f.statementDue||f.statementAmount===''||f.statementAmount==null))throw Error('Enter the statement date, due date and billed amount.')
-    await save({op:'cardSettings',id:a.id,account:f.account||null,billing:num('billing'),payment:num('payment'),
-      statement:track?{date:f.statementDate,due:f.statementDue,amount:num('statementAmount'),minimum:num('statementMinimum')}:null})
+    if(bill&&!track)throw Error('Verify the statement or dismiss this alert.')
+    const sameDay=[...$('#statementSameDay').querySelectorAll('input')].filter(el=>el.checked).map(el=>el.value)
+    if(track&&a.statement&&a.statement.date===f.statementDate&&a.statement.amount!==num('statementAmount')&&
+        !confirm('Replace the current statement amount for this date?'))return
+    await save({op:'cardSettings',id:a.id,account:f.account||null,billing:num('billing'),payment:num('payment'),...(bill?.id?{reviewId:bill.id}:{}),
+      statement:track?{date:f.statementDate,due:f.statementDue,amount:num('statementAmount'),minimum:num('statementMinimum'),sameDay}:null})
   })
   const e=$('#cardSettings').elements
+  function sameDay(){
+    const node=$('#statementSameDay'),date=e.statementDate.value
+    const pairs=sameDayCardPayments(s.data,a,date)
+    const saved=(a.statements||[a.statement]).find(t=>t?.date===date)?.sameDay||[]
+    node.hidden=!pairs.length
+    node.innerHTML=pairs.length?'<small>Select only payments made after the statement was issued that day.</small>'+pairs.map(p=>
+      `<label class="check"><input type="checkbox" value="${esc(p.id)}" ${saved.includes(p.id)?'checked':''}> ${esc(p.from.name)} · ${esc(cardMoney(p.incoming.amount,a))}</label>`).join(''):''
+  }
+  e.statementDate.onchange=sameDay
+  sameDay()
   function toggle(){
     $('#statementFields').hidden=!e.track.checked
     for(const k of ['statementDate','statementDue','statementAmount','statementMinimum']){
@@ -332,6 +393,7 @@ function cardPaymentForm(a,context={}){
     <small id="cardCurrent" role="status"></small>
     ${select('from','Paying account',[['','Choose bank or cash account']],a?cardPayer(a,preferred):'')}
     <div class="pair">${input('amount','Amount paid',initialAmount||'',amount+' min="0.01"')}${input('date','Payment date',initialDate,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
+    <label class="check" id="paymentAfterBill" hidden><input type="checkbox" name="afterBill" disabled> This payment was made after that day’s statement was issued and should reduce the billed amount.</label>
     <div id="cardExistingField" hidden>${select('matchId','Matching payment',[['','Choose how to record this payment'],['new','Record a separate payment']],'')}</div>
     <div id="cardCandidates" class="stack" hidden>
       <small>Check matching entries before recording another debit or credit.</small>
@@ -362,6 +424,7 @@ function cardPaymentForm(a,context={}){
     if(posted&&match)throw Error('This entry may be an extra debit or credit. Remove the incorrect ordinary entry only after checking your bank and card, then keep the existing transfer.')
     if(match&&!reviewIds.length){sheet.close();return notify('Payment already recorded. No new transfer created.')}
     await save({op:'cardPayment',card:c.id,from:bank.id,amount:amt,date,id:id(),other:id(),
+      ...(!e.afterBill.disabled?{afterBill:!!e.afterBill.checked}:{}),
       ...(original?{editId:original.out.transferId}:match?{matchId:match,reviewIds}:{
         ...(e.bankTx.value&&!e.bankTx.disabled?{bankTx:e.bankTx.value}:{}),
         ...(e.cardTx.value&&!e.cardTx.disabled?{cardTx:e.cardTx.value}:{}),...(reviewIds.length?{reviewIds}:{})}),
@@ -383,6 +446,7 @@ function cardPaymentForm(a,context={}){
     const c=getAsset(e.card.value)
     const date=e.date.value
     if(!c){
+      show('paymentAfterBill',e.afterBill,false)
       e.from.innerHTML=options([['','Select card first']],'')
       $('#cardCurrent').textContent='';$('#cardAfter').textContent='—'
       for(const [control,field] of [['matchId','cardExistingField'],['bankTx','cardBankTx'],['cardTx','cardCardTx'],['bankReview','cardBankReview'],['cardReview','cardCardReview'],['unknownReview','cardUnknownReview']])show(field,e[control],false)
@@ -437,6 +501,12 @@ function cardPaymentForm(a,context={}){
     $('#cardAlertFields').hidden=e.bankReview.disabled&&e.cardReview.disabled&&e.unknownReview.disabled
     const selectedReviews=[e.bankReview,e.cardReview,e.unknownReview].filter(el=>!el.disabled&&el.value).map(el=>el.value)
     const reuseBank=!e.bankTx.disabled&&e.bankTx.value,reuseCard=!e.cardTx.disabled&&e.cardTx.value
+    const postedDate=candidates.cardTx.find(t=>t.id===reuseCard)?.date||
+      candidates.reviews.find(t=>t.id===e.cardReview.value&&selectedReviews.includes(t.id))?.date||
+      (original?.out.date===date?original.incoming.date:date)
+    const billingMatch=!match&&statement&&postedDate===statement.date
+    if(billingMatch&&(e.afterBill.disabled||prevCard!==c.id))e.afterBill.checked=!!statement.sameDay?.includes(original?.out.transferId)
+    show('paymentAfterBill',e.afterBill,billingMatch)
     const unchanged=original&&original.out.date===date&&original.out.amount===paid&&original.bank.id===e.from.value&&original.card.id===c.id
     const coverage=!match&&!unchanged&&(candidates.transfers.some(t=>t.transferId!==original?.out.transferId)||candidates.bankTx.some(t=>t.id!==reuseBank)||candidates.cardTx.some(t=>t.id!==reuseCard)||candidates.reviews.some(t=>!selectedReviews.includes(t.id)))
     $('#cardDistinct').hidden=!coverage;e.distinct.disabled=!coverage;e.distinct.required=!!coverage
@@ -464,28 +534,35 @@ function cardPaymentForm(a,context={}){
   refresh({cardChanged:true})
 }
 
-function emiForm(a,historyDue){
+function emiForm(a,historyDue,editId){
+  const edit=editId?a.emi.history.find(h=>h.transactionId===editId):null
+  const receipt=a.emi?.receipts?.[editId]
+  const matching=edit?{...s.data,transactions:s.data.transactions.filter(t=>t.id!==editId)}:s.data
+  if(edit)a=emiBeforePayment(a,editId)
   const history=historyDue?(a?.emi?.history||[]).find(h=>h.due===historyDue&&!h.transactionId):null
-  if(!a?.emi||(historyDue?!history:!a.emi.due||!a.value||a.emi.due>today()))throw Error('Refresh the EMI schedule and history.')
+  if(!a?.emi||(historyDue?!history:!a.emi.due||!a.value))throw Error('Refresh the EMI schedule and history.')
   const due=history?.due||a.emi.due
-  const payment=history?Math.max(history.before-history.after, Math.min(history.before,a.emi.amount)):installment(a)
+  const paidDate=edit?.date||(due>today()?today():due)
+  const payment=edit?.amount??(history?Math.max(history.before-history.after, Math.min(history.before,a.emi.amount)):installment(a))
   const accounts=s.data.assets.filter(b=>['Bank','Cash'].includes(b.kind)&&b.currency===a.currency&&!b.inactive)
   if(!accounts.length)return modal('EMI payment','<p>Add an active bank or cash account in '+a.currency+' first.</p>'+btn('Close','close','secondary'))
   const accountName=t=>accounts.find(b=>b.id===t.assetId)?.name||'No account linked'
   const compatible=t=>!t.assetId||accounts.some(b=>b.id===t.assetId)
-  const defaults=emiBookingDefaults(s.data,a,due,Number(payment.toFixed(2)),accounts)
+  const defaults=edit?{booking:'new',account:edit.account}:emiBookingDefaults(matching,a,paidDate,Number(payment.toFixed(2)),accounts)
   const mode=emiBalanceMode(a)
-  modal(history?'Record past EMI expense':'Confirm EMI payment',`<form id="emiBooking">
+  modal(history?'Record past EMI expense':edit?'Edit EMI payment':'Confirm EMI payment',`<form id="emiBooking">
     <b>${esc(a.name)} · Scheduled ${esc(due)}</b>
     <small>${history?'This instalment is already confirmed. Only its expense will be linked or recorded; your loan balance and schedule will not change.':'Current outstanding · '+a.currency+' '+money(a.value,a.currency)}</small>
-    <div class="pair">${input('amount','Amount paid ('+a.currency+')',Number(payment.toFixed(2)),amount+' min="0.01"')}${input('date','Payment date',due,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
+    ${history?'':select('purpose','Apply payment to',[['regular',due>today()?'Upcoming EMI · pay early':'Scheduled EMI'],['extra','Additional principal payment'],['settlement','Full settlement and close loan']],edit&&['extra','settlement'].includes(edit.purpose)?edit.purpose:'regular')}
+    <div class="pair">${input('amount','Amount paid ('+a.currency+')',Number(payment.toFixed(2)),amount+' min="0.01"')}${input('date','Payment date',paidDate,'type="date" required min="1900-01-01" max="'+today()+'"')}</div>
     ${select('account','Paying account',[['','Choose bank or cash account'],...accounts.map(b=>[b.id,b.name+' · '+a.currency])],defaults.account)}
     ${select('booking','Bank transaction',[['','Choose a matching entry'],['new','Record a new debit']],defaults.booking)}
     <small id="emiMatches" role="status"></small>
     <label class="warn check" id="emiDistinct" hidden><input type="checkbox" name="distinct" disabled> I checked the matching entries. This is a separate payment, not a duplicate.</label>
     <small id="emiPreview" role="status"></small>
     ${history?'':loanConfirmBalance(a)}
-    ${btn(history?'Record / link expense':'Confirm EMI and expense')}${btn(history?'Cancel':'Not paid yet','close','secondary')}
+    ${history?'':'<small id="emiScheduleHint" role="status"></small>'}
+    ${btn(history?'Record / link expense':edit?'Save corrected payment':'Confirm EMI and expense')}${btn(history?'Cancel':'Not paid yet','close','secondary')}
   </form>`,async f=>{
     const form=$('#emiBooking'),el=form.elements
     const selected=choice(el.booking.value)
@@ -493,9 +570,13 @@ function emiForm(a,historyDue){
     if(!el.account.value)throw Error('Choose the paying account.')
     const data={transactionId:selected?.existing?selected.item.id:id(),account:el.account.value,date:el.date.value,amount:Number(el.amount.value),existing:!!selected?.existing,
       ...(selected&&!selected.existing?{reviewId:selected.item.id}:{}),...(f.distinct?{distinct:true}:{})}
-    const manual=!history&&(mode==='manual'||el.emiOverride?.checked||emiOutstanding(a,data.amount)==null)
+    const purpose=el.purpose?.value||'regular'
+    if(purpose==='settlement'&&!confirm('Confirm your lender has settled the loan. This sets the balance to zero, cancels the remaining schedule and records the actual debit.'))return
+    const manual=!history&&purpose!=='settlement'&&(mode==='manual'||el.emiOverride?.checked||emiOutstanding(a,data.amount,purpose)==null)
     if(manual&&(!el.value||el.value.value.trim()===''))throw Error('Enter the outstanding balance from your loan statement.')
-    await save({op:history?'emiExpense':'emi',id:a.id,due,payment:data,...(manual?{value:Number(el.value.value)}:{})})
+    const override=manual?{value:Number(el.value.value)}:{}
+    if(edit)return save({op:'editEmi',id:a.id,transactionId:editId,purpose,payment:{account:data.account,date:data.date,amount:data.amount,distinct:!!f.distinct},...override})
+    await save({op:history?'emiExpense':'emi',id:a.id,due,payment:data,...(history?{}:{purpose,early:due>today()}),...override})
   })
   const form=$('#emiBooking'),el=form.elements
   el.booking.required=el.account.required=true
@@ -514,7 +595,7 @@ function emiForm(a,historyDue){
   function refresh({selectionChanged=false,rerank=false,initial=false,balanceOnly=false,typing=false}={}){
     if(!balanceOnly){
       let key=initial?defaults.booking:el.booking.value
-      if(rerank){const proposed=emiBookingDefaults(s.data,{...a,emi:{...a.emi,account:el.account.value||a.emi.account}},el.date.value,Number(el.amount.value),accounts)
+      if(rerank&&!edit){const proposed=emiBookingDefaults(matching,{...a,emi:{...a.emi,account:el.account.value||a.emi.account}},el.date.value,Number(el.amount.value),accounts)
         key=typing&&proposed.booking!=='new'?'':proposed.booking
       }
       let selected=choice(key)
@@ -522,8 +603,8 @@ function emiForm(a,historyDue){
         el.date.value=selected.item.date;el.amount.value=selected.item.amount
         if(selected.item.assetId)el.account.value=selected.item.assetId
       }
-      const matches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value),el.account.value)
-      const allMatches=emiCandidates(s.data,a,el.date.value,Number(el.amount.value))
+      const matches=emiCandidates(matching,a,el.date.value,Number(el.amount.value),el.account.value)
+      const allMatches=emiCandidates(matching,a,el.date.value,Number(el.amount.value))
       const label=t=>t.date+' · '+money(t.amount,a.currency)+' · '+t.title+' · '+accountName(t)
       const possible=[['','Choose a matching entry'],...allMatches.transactions.filter(t=>emiEligible(t)&&compatible(t)).map(t=>['tx:'+t.id,'Link existing · '+label(t)]),
         ...allMatches.reviews.filter(compatible).map(t=>['review:'+t.id,'Use pending alert · '+label(t)]),['new','Record a new debit']]
@@ -533,21 +614,27 @@ function emiForm(a,historyDue){
       el.account.disabled=!!selected?.item.assetId
       const count=matches.transactions.length+matches.reviews.length
       const allCount=allMatches.transactions.length+allMatches.reviews.length
-      el.booking.parentElement.hidden=!allCount&&key==='new'
+      el.booking.parentElement.hidden=!!edit||!allCount&&key==='new'
       $('#emiMatches').hidden=!allCount
       $('#emiMatches').textContent=allCount?allCount+' possible matching bank entr'+(allCount===1?'y':'ies')+' within 7 days. Reuse the correct one.':''
       const duplicate=key==='new'&&count>0||selected&&!selected.existing&&matches.transactions.length>0||selected?.existing&&!selected.item.assetId&&matches.transactions.some(t=>t.id!==selected.item.id)
       $('#emiDistinct').hidden=!duplicate
       el.distinct.disabled=!duplicate;el.distinct.required=!!duplicate;el.distinct.checked=false
-      $('#emiPreview').textContent=selected?.existing?(selected.item.assetId?'Existing expense reused; no second debit.':'Existing expense linked to the selected account; its debit is applied once.'):
+      $('#emiPreview').textContent=edit?'Replaces the existing debit and recalculates this instalment.':selected?.existing?(selected.item.assetId?'Existing expense reused; no second debit.':'Existing expense linked to the selected account; its debit is applied once.'):
         selected?'Pending bank alert will be recorded once.':key==='new'?'New expense and bank/cash debit will be recorded.':'Choose how to record this payment.'
     }
     if(el.value){
-      const calculated=emiOutstanding(a,Number(el.amount.value))
-      const manual=mode==='manual'||calculated==null||!!el.emiOverride?.checked
+      const purpose=el.purpose.value
+      const calculated=emiOutstanding(a,Number(el.amount.value),purpose)
+      const manual=purpose!=='settlement'&&(mode==='manual'||calculated==null||!!el.emiOverride?.checked)
+      const stillDue=Math.round((installment(a)-Number(el.amount.value))*100)/100
+      const closes=(manual?el.value.value!==''&&Number(el.value.value)===0:calculated===0)
+      $('#emiScheduleHint').textContent=purpose==='settlement'?'Check the final debit from the lender. This closes the loan, including any fee or rebate.':
+        purpose==='extra'?'The next EMI stays due. Verify the revised balance and schedule with your lender.':closes?'Final payment · closes the loan.':
+        stillDue>0?'Partial payment · '+a.currency+' '+money(stillDue,a.currency)+' still due for '+due+'.':'This completes the instalment for '+due+'.'
       if(el.emiOverride){
-        el.emiOverride.disabled=calculated==null
-        el.emiOverride.closest('label').hidden=calculated==null
+        el.emiOverride.disabled=calculated==null||purpose==='settlement'
+        el.emiOverride.closest('label').hidden=el.emiOverride.disabled
       }
       const field=$('#emiValueField')
       if(field)field.hidden=!manual
@@ -560,10 +647,24 @@ function emiForm(a,historyDue){
       const reduction=Math.round((a.value-Number(entered))*100)/100
       const valid=entered!==''&&Number.isFinite(reduction)&&reduction>0&&Number(entered)>=0&&reduction<=Number(el.amount.value)
       el.value.setCustomValidity(manual&&entered!==''&&!valid?'Enter a lower outstanding balance so that the reduction does not exceed the amount paid.':'')
-      $('#emiPrincipalHint').textContent=manual?(entered===''?'Use your bank statement for this balance.':valid?
+      $('#emiPrincipalHint').textContent=purpose==='settlement'?'Outstanding after settlement · '+a.currency+' 0.00':purpose==='extra'&&!manual?'Payment applied directly to principal.':manual?(entered===''?'Use your bank statement for this balance.':valid?
         (mode==='scheduled'?'Outstanding reduced by: ':'Principal repaid: ')+a.currency+' '+money(reduction,a.currency)+' · Other payment portion: '+a.currency+' '+money(Math.round((Number(el.amount.value)-reduction)*100)/100,a.currency):
         'Check the outstanding balance: reduction cannot exceed the amount paid.'):(mode==='scheduled'?'Includes scheduled profit or interest; not the bank’s principal or early settlement amount.':'Estimated using the annual reducing-balance rate. Use the bank statement if different.')
     }
+  }
+  if(edit&&(!receipt?.automatic||mode==='manual')&&el.value){
+    el.value.value=edit.after
+    if(el.emiOverride)el.emiOverride.checked=true
+  }
+  if(el.purpose)el.purpose.onchange=()=>{
+    if(!edit){
+      el.amount.value=el.purpose.value==='regular'?installment(a):''
+      el.date.value=el.purpose.value==='regular'?paidDate:today()
+      el.booking.value='new'
+      el.value.value=''
+    }
+    if(el.emiOverride)el.emiOverride.checked=false
+    refresh({rerank:true})
   }
   el.booking.onchange=()=>refresh({selectionChanged:true})
   el.date.onchange=el.amount.onchange=()=>refresh({rerank:true})
@@ -578,13 +679,19 @@ function sipForm(a,j){
   investmentForm(a,{},false,false,j)
 }
 function sipSetupForm(a,j){
-  const p=a?.sips?.[j]
-  if(!p||p.status!=='Active')throw Error('This SIP plan is no longer active.')
-  modal('SIP payment reminder',`<form><b>${esc(a.name)}</b>
+  const restart=j===-1
+  const p=restart?{status:'Active',amount:a.sips.at(-1)?.amount,due:today()}:a?.sips?.[j]
+  if(!p||!['Active','Paused'].includes(p.status))throw Error('This SIP plan is no longer active.')
+  modal('Manage SIP',`<form><b>${esc(a.name)}</b>
+    ${restart?'':select('status','Plan status',[['Active','Active'],['Paused','Paused'],['Cancelled','Cancelled']],p.status)}
     ${input('amount','Monthly SIP amount ('+a.currency+')',p.amount,amount+' min="0.01"')}
-    ${input('due','Next instalment date',nextSip(p)||'', 'type="date" required min="1900-01-01" max="'+esc(p.end||'9999-12-31')+'"')}
-    <small>Choose the next instalment still awaiting payment. The app will ask you to confirm on that date and each month thereafter.</small>
-    ${btn('Save reminder')}</form>`,async f=>save({op:'sipSetup',id:a.id,plan:j,settings:{amount:Number(f.amount),due:f.due}}))
+    <div class="pair">${input('due','Next instalment',p.due||nextSip(p)||today(), 'type="date" required min="1900-01-01"')}${input('end','End date (optional)',p.end,'type="date"')}</div>
+    ${select('account','Preferred paying account',sipAccounts(s.data,a.currency),p.account)}
+    <small>Pausing or cancelling changes reminders only. Contact the fund provider to change actual debits.</small>
+    ${btn('Save SIP')}${!restart&&sipDue(p)?'<button class="secondary" type="button" data-act="missSip" data-id="'+esc(a.id)+'" data-plan="'+j+'">Mark missed · '+esc(p.due)+'</button>':''}</form>`,async f=>{
+      if(f.status==='Cancelled'&&!confirm('Stop this plan permanently in WealthWise? Recorded holdings and payments will stay unchanged.'))return
+      await save({...(restart?{op:'restartSip'}:{op:'sipSetup',plan:j}),id:a.id,settings:{amount:Number(f.amount),due:f.due,status:f.status||'Active',end:f.end||null,account:f.account||null}})
+    })
 }
 // Both manual and screenshot-created funds use the same investment fields.
 function fundInputs(suffix='',selected=''){
@@ -689,7 +796,8 @@ const typeOptions=(base,a)=>catalog(s.data,'assets').filter(r=>(!r.inactive||r.i
 const typeFields=kind=>kind.startsWith('custom:')?{kind:'Other',categoryId:kind.slice(7)}
   :kind==='Other'?{kind,categoryId:null}:{kind:kind==='SIP'?'Fund':kind}
 function assetForm(a){
-  modal(a?.kind==='Loan'?'Edit loan':a?'Edit asset':'Add asset',`<form id="assetForm">
+  modal(a?.kind==='Loan'?'Edit loan':a?'Edit asset':'Add asset',`<form id="assetForm" data-asset="${esc(a?.id)}">
+    ${a?.kind==='Stocks'?'<button type="button" class="textbtn" data-act="dividend" data-id="'+esc(a.id)+'">Record dividend</button>':''}
     ${input('name','Name',a?.name,'required maxlength="120" placeholder="e.g. Current account"')}
     <div class="pair">${select('kind','Type',typeOptions(kinds.flatMap(k=>k==='Fund'?[['Fund','Lump Sum Fund'],['SIP','SIP Fund']]:[k]),a),a?.categoryId?'custom:'+a.categoryId:isSip(a||{})?'SIP':a?.kind)}${select('currency','Currency',currencies,a?.currency||s.currency)}</div>
     ${input('value','<span id="valueLabel">Value</span>',a?.value,amount+' min="0"')}
@@ -697,30 +805,46 @@ function assetForm(a){
     ${depositInputs('',a)}
     ${isDeposit(s.data,a)?`<div id="depositSaved">${depositDetails(s,a)}${a.depositDate&&a.interestRate!=null?'':'<small>Complete the missing details to save changes to this deposit.</small>'}</div>`:''}
     ${a?.sips?.length?'':fundInputs('',a?.fundType||'')}
+    ${input('sipEnd','SIP end date (optional)','','type="date"')}
+    ${select('sipAccount','Preferred SIP paying account',[['','Choose at payment']],'')}
+    <label class="check" hidden><input type="checkbox" id="useNav" ${a?.navHolding||isSip(a||{})?'checked':''}> Track AMFI NAV using units</label>
     ${navInputs(a)}
+    <div class="stack" id="positionFields" hidden></div>
+    ${a&&['Stocks','Fund','Gold'].includes(a.kind)?`<div class="pair"><button class="secondary" type="button" data-act="buyHolding" data-id="${esc(a.id)}">Buy</button><button class="secondary" type="button" data-act="sellHolding" data-id="${esc(a.id)}">Sell / redeem</button></div>`:''}
+    ${a&&a.value>0&&['Deposit','Receivable'].includes(profileType(s.data,a))?`<button type="button" class="secondary" data-act="sellHolding" data-id="${esc(a.id)}">${isDeposit(s.data,a)?'Record withdrawal':'Record collection'}</button>`:''}
+    ${a&&isDeposit(s.data,a)&&a.value>0?`<button type="button" class="secondary" data-act="renewDeposit" data-id="${esc(a.id)}">Record renewal</button>`:''}
+    ${(a?.renewals||[]).map(r=>'<small>Renewed '+esc(r.renewed)+' · Previous principal '+(s.mask?'••••':money(r.value,a.currency))+' · '+esc(r.rate)+'%</small>').join('')}
+    ${(a?.stockHistory||[]).map(r=>'<small>'+esc(r.date)+' · '+esc(r.event)+' · '+(s.mask?'••••':esc(r.before)+' → '+esc(r.after))+' shares</small>').join('')}
     ${input('last4','Last 4 digits (optional)',a?.last4,'placeholder="For matching alerts" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')}
     ${input('debitLast4','Linked debit card · last 4 digits',a?.debitLast4,'maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="Optional"')}
     ${input('remarks','Remarks',a?.remarks||'','maxlength="250" placeholder="Optional"')}
     ${sipDetails(s,a,true)}${navDetails(s,a||{},true)}
-    ${(a?.sips||[]).map((p,j)=>p.status==='Active'?`<button type="button" class="secondary" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${p.due?'Edit':'Set'} SIP reminder · ${esc(a.currency)} ${money(p.amount,a.currency)}</button>`:'').join('')}
+    ${(a?.sips||[]).map((p,j)=>['Active','Paused'].includes(p.status)?`<button type="button" class="secondary" data-act="sipSetup" data-id="${esc(a.id)}" data-plan="${j}">${p.due?'Manage':'Set'} SIP reminder · ${esc(a.currency)} ${money(p.amount,a.currency)}</button>`:'').join('')}
+    ${a?.sips?.length&&a.sips.every(p=>['Completed','Cancelled'].includes(p.status))?`<button type="button" class="secondary" data-act="sipSetup" data-plan="-1" data-id="${esc(a.id)}">Start another SIP</button>`:''}
+    ${(a?.sips||[]).map((p,j)=>p.status!=='Cancelled'&&p.history?.at(-1)?.missed?`<button type="button" class="secondary" data-act="undoMissedSip" data-plan="${j}" data-id="${esc(a.id)}">Restore missed instalment · ${esc(p.history.at(-1).due)}</button>`:'').join('')}
     ${a?.emi?emiHistory(s.data,a):''}
     <small id="assetHint"></small>
     ${btn(a?.kind==='Loan'?'Save loan':'Save asset')}${a?erase('removeAsset',a.id,'Delete asset'):''}</form>`,async f=>{
-    const {fundType,sipAmount,sipDue,navQuery,schemeCode,units,depositDate,interestRate,emiEnabled,emiAmount,emiDue,emiLeft,emiAccount,emiBalanceMode,emiInterestRate,...base}=f
+    const position=readDetails(f)
+    const {fundType,sipAmount,sipDue,sipEnd,sipAccount,navQuery,schemeCode,units,depositDate,interestRate,emiEnabled,emiAmount,emiDue,emiLeft,emiAccount,emiBalanceMode:balanceMode,emiInterestRate,...base}=f
     const isSIP=f.kind==='SIP'
     const item={...base,...typeFields(f.kind),...fundPayload(f),...depositPayload(f),...(isSIP?{fundType:'sip'}:f.kind==='Fund'?{fundType:'lumpSum'}:{}),id:a?.id||id(),value:schemeCode?(a?.value??0):Number(f.value),last4:f.last4||'',...(schemeCode?{navHolding:{schemeCode,units:Number(units)}}:{})}
+    if(item.sipPlan)Object.assign(item.sipPlan,{end:sipEnd||null,account:sipAccount||null})
+    if(Object.keys(position).length||a?.position&&profileType(s.data,item)===profileType(s.data,a))item.position=position
+    if((!a||a.name!==item.name)&&duplicateAsset(s.data,item)&&!confirm('A similar asset already exists. Save this as a separate holding?'))return
     if(f.kind==='Loan'&&a?.emi&&Number(f.value)===0){
       item.emi={amount:a.emi.amount,due:null,left:0,account:s.data.assets.some(b=>b.id===a.emi.account&&['Bank','Cash'].includes(b.kind)&&b.currency===a.currency&&!b.inactive)?a.emi.account:null,balanceMode:emiBalanceMode(a),...(emiBalanceMode(a)==='principal'?{interestRate:a.emi.interestRate}:{})}
     }else if(f.kind==='Loan'&&emiEnabled&&Number(f.value)>0){
-      item.emi={amount:Number(emiAmount),due:emiDue,left:Number(emiLeft),account:emiAccount||null,balanceMode:emiBalanceMode,
-        ...(emiBalanceMode==='principal'?{interestRate:emiInterestRate?.trim()?Number(emiInterestRate):null}:{})}
+      item.emi={amount:Number(emiAmount),due:emiDue,left:Number(emiLeft),account:emiAccount||null,balanceMode,
+        ...(balanceMode==='principal'?{interestRate:emiInterestRate?.trim()?Number(emiInterestRate):null}:{})}
     }
     await save({op:'asset',item})
   })
-  if(a?.emi){
+  if(a?.emi||a?.navHolding||a?.sips?.length){
     const el=$('#assetForm').elements
     for(const key of ['kind','currency'])for(const option of el[key].options)option.disabled=option.value!==el[key].value
   }
+  $('#useNav').onchange=assetHint
   assetHint()
 }
 function assetHint(){
@@ -759,12 +883,7 @@ function assetHint(){
   const deposit=isDeposit(s.data,typeFields(kind))
   depositHint(form,'',deposit)
   if($('#depositSaved'))$('#depositSaved').hidden=!deposit
-  const tracked=isSIP&&el.currency.value==='INR'
-  $('#navFields').hidden=!tracked
-  for(const key of ['navQuery','schemeCode','units'])el[key].disabled=!tracked
-  el.schemeCode.required=el.units.required=tracked
-  el.value.disabled=tracked
-  el.value.parentElement.hidden=tracked
+  const tracked=profileEditor(form,getAsset(form.dataset.asset),{data:s.data,fields:typeFields,input,select,btn,esc,options,today})
   const link=['Bank','Credit card','Cash'].includes(kind)
   $('#valueLabel').textContent=kind==='Credit card'?'Opening amount owed':link?'Opening balance':kind==='Loan'?'Outstanding amount':'Current value'
   el.debitLast4.parentElement.hidden=el.debitLast4.disabled=kind!=='Bank'
@@ -841,6 +960,10 @@ function entryForm(t={},review=false){
   const key=editing?t.id:id()
   const date=t.date||today()
   const warnings=[...new Set(t.warnings||[])]
+  if(!editing&&t.source&&!t.cardPaymentSide&&t.category!=='Refund'){
+    const suggested=suggestCategory(s.data,t)
+    if(suggested&&findCategory(s.data,kind,suggested))t={...t,category:suggested}
+  }
   const possible=sipChoices(s.data,t)
   if(t.sipCandidate||sipHint(t)||possible.length)warnings.push('Possible SIP. Choose Investment to confirm.'+(possible.length?' Suggested funds · '+possible.map(({a})=>a.name).join(', '):''))
   if(emiDuplicateMatches(s.data,{...t,date,assetId:account||null}).length)warnings.push('This may duplicate a confirmed EMI expense. If it is the same payment, do not save it again.')
@@ -850,11 +973,16 @@ function entryForm(t={},review=false){
   if(cardDuplicate)warnings.push('This may duplicate a recorded card repayment. Match the credit card payment instead of recording it again.')
   const matchCardPossible=!!t.source&&!!t.amount&&(!account||(['Bank','Cash'].includes(getAsset(account)?.kind)&&kind==='expense')||(getAsset(account)?.kind==='Credit card'&&kind==='income'))
   const itemType=t.type||(!t.source?'expense':'')
+  const movementTypes=!editing&&!review&&!t.source?[]:kind==='income'?['transfer','borrow','collect']:['transfer','lend','repay']
   modal(editing?'Edit transaction':t.source?'Review transaction':'Add transaction',`
     ${warnings.length?`<div class="warn">${warnings.map(esc).join('<br>')}</div>`:''}
+    ${t.atm||t.category==='Refund'&&t.type==='income'?'<button type="button" class="secondary" id="movementSuggestion">'+(t.atm?'Transfer to cash':'Match refund to purchase')+'</button>':''}
+    ${editing&&t.type==='expense'?'<button type="button" class="secondary" data-act="newRefund" data-id="'+esc(t.id)+'">Record a refund</button>':''}
+    ${review&&candidates(s.data,t).length?'<button type="button" class="primary" data-act="matchAlert" data-id="'+esc(t.id)+'">Match existing transaction</button>':''}
+    ${editing&&billFor(s.data,t.id)?btn('Manage linked bill','commitments','secondary'):''}
     ${matchCardPossible?'<button type="button" class="secondary" id="matchCardPayment">Match credit card payment</button>':''}
     <form id="entryForm" ${t.id?`data-list="${review?'reviews':'transactions'}" data-record="${esc(t.id)}"`:''}>
-      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(!editing&&!review&&!t.source||['expense','income'].includes(r.id)||(!editing||t.assetId)&&['investment','redemption'].includes(r.id)&&(!editing||(t.type==='expense'?r.id==='investment':r.id==='redemption')))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name]),...(!editing?[['cardPayment','Pay credit card']]:[])],itemType)}
+      ${select('type','Transaction type',[...(!itemType?[['','Choose type']]:[]),...catalog(s.data,'types').filter(r=>r.core&&(movementTypes.includes(r.id)||!editing&&!review&&!t.source||['expense','income'].includes(r.id)||(!editing||t.assetId)&&['investment','redemption'].includes(r.id)&&(!editing||(t.type==='expense'?r.id==='investment':r.id==='redemption')))).sort((a,b)=>Number(b.id==='expense')-Number(a.id==='expense')).map(r=>[r.id,r.name]),...(!editing?[['cardPayment','Pay credit card']]:[]),...((!editing&&!review&&!t.source)||kind==='income'?[['refund','Refund to original purchase']]:[])],itemType)}
       <div class="pair entryAmount">${input('amount','Amount',t.amount??'',amount+' min="0.01"')}${select('currency','Currency',currencies,code)}</div>
       <div class="entryAccount">
         ${select('assetId','Account',entryAccounts(s.data,editing?account:null),account)}
@@ -882,9 +1010,11 @@ function entryForm(t={},review=false){
       ${editing?erase('removeTransaction',t.id,'Delete transaction'):review?btn('Back to alerts','reviews','secondary')+erase('dismiss',t.id,'Dismiss alert'):t.source?btn('Cancel','close','secondary'):''}
     </form>`,async f=>{
       if(addingCategory($('#entryForm')))return categoryError('Add this category or cancel before saving the transaction.')
-      const item={id:key,title:f.title.trim()||f.category,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),methodId:f.methodId,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual'}
+      const item={id:key,title:f.title.trim()||f.category,category:f.category,type:f.type,...(f.typeId?{typeId:f.typeId}:{}),methodId:f.methodId,currency:f.currency,amount:Number(f.amount),date:f.date,assetId:f.assetId||null,source:t.source||'manual',...(t.reference?{reference:t.reference}:{})}
       const reportedBalance=code===item.currency&&(!account||account===item.assetId)?t.balance??null:null
       const warnings=warningsFor(s.data,item,reportedBalance)
+      if(!item.assetId&&(review||!editing&&t.source))warnings.push('No account is linked. Only reports will change.')
+      if(item.date>today())warnings.push('Scheduled entry. It will count in balances and reports from the selected date.')
       if(t.amount&&t.currency&&t.currency!==item.currency)warnings.push('Currency changed from '+t.currency+' to '+item.currency+'. Verify the amount in '+item.currency+'.')
       const emiDuplicate=emiDuplicateMatches(s.data,item).length>0
       const cardDuplicate=cardPaymentDuplicateMatches(s.data,item).length>0
@@ -900,14 +1030,39 @@ function entryForm(t={},review=false){
   const form=$('#entryForm')
   bindEntry(form,s.data,t,editing,account)
   form.elements.type.required=true
+  let chosenCategory=!!t.category
+  form.elements.category.addEventListener('change',()=>{chosenCategory=true})
+  if(!editing)form.elements.title.addEventListener('change',()=>{
+    const f=form.elements
+    const cat=suggestCategory(s.data,{title:f.title.value,currency:f.currency.value,type:f.type.value})
+    if(cat&&findCategory(s.data,f.type.value,cat)&&!chosenCategory)chooseCategory(form,cat)
+  })
   const matchCard=()=>{
     const f=Object.fromEntries(new FormData(form))
     cardPaymentForm(null,{draft:{...t,amount:Number(f.amount)||t.amount,date:f.date,currency:f.currency,assetId:f.assetId||t.assetId},review,posted:editing})
   }
   if($('#matchCardPayment'))$('#matchCardPayment').onclick=()=>run(matchCard)
+  if($('#movementSuggestion'))$('#movementSuggestion').onclick=()=>run(()=>{
+    form.elements.type.value=t.atm?'transfer':'refund'
+    form.elements.type.onchange()
+  })
   form.elements.type.onchange=()=>{
     const kind=form.elements.type.value
     if(kind==='cardPayment')return matchCard()
+    if(['transfer','refund','lend','borrow','collect','repay'].includes(kind)){
+      const fields=Object.fromEntries(new FormData(form))
+      const draft={...t,review,amount:Number(fields.amount)||t.amount,date:fields.date,currency:fields.currency,assetId:fields.assetId||t.assetId}
+      if(kind==='transfer')return transferForm('',draft)
+      if(kind==='refund')return refundForm('','',draft)
+      if(['lend','borrow'].includes(kind))return financeForm(kind,null,fields.currency,undefined,draft)
+      const receive=kind==='collect'
+      const open=s.data.assets.filter(a=>a.agreement&&a.value>0&&a.kind===(receive?'Other':'Loan')&&(!draft.id||a.currency===draft.currency))
+      modal(receive?'Receive repayment':'Make repayment',open.length?
+        '<p>Select an outstanding balance</p>'+open.map(a=>`<button type="button" class="row" data-agreement="${esc(a.id)}"><span class="grow">${esc(a.name)} · ${a.agreement.due}</span>${a.currency} ${money(a.value,a.currency)}</button>`).join(''):
+        '<p>No outstanding '+(receive?'loans to collect':'loans to repay')+'. Repayments require an existing agreement.</p>'+btn('Back to transaction','entry','secondary'))
+      for(const button of inside.querySelectorAll('button[data-agreement]'))button.onclick=()=>run(()=>financeForm(kind,getAsset(button.dataset.agreement),fields.currency,undefined,draft))
+      return
+    }
     if(!['investment','redemption'].includes(kind))return
     const f=Object.fromEntries(new FormData(form))
     investmentPicker(editing?t:{...t,title:f.title,amount:Number(f.amount)||null,date:f.date,currency:f.currency,assetId:f.assetId||null},review,kind==='redemption')
@@ -915,6 +1070,8 @@ function entryForm(t={},review=false){
   form.dataset.category=form.elements.category.value
 }
 function parseText(value,source){
+  const bill=parseCardStatement(value,today())
+  if(bill)return reviewCardBill(bill)
   const draft=parseAlert(value,{source,today:today(),currency:s.currency})
   if(draft.confidence==='ignore')throw new Error(draft.warnings[0])
   entryForm({...draft,source,sipCandidate:sipHint({...draft,description:value})})
@@ -1015,11 +1172,11 @@ function gmailForm(){
     <p>${m.automaticScans?'WealthWise checks new mail from the senders you select every 15 minutes.':'During beta, use Scan now to check new mail from the senders you select.'} Google grants read-only mailbox access. You can disconnect at any time.</p>
     ${s.data.assets.some(a=>!a.inactive&&a.info?.senders)?btn('Include senders from Master Data','useSenders','secondary'):''}
     <label>Bank alert senders<textarea name="senders" rows="3" required placeholder="alerts@example.com">${esc(m.senders?.join('\n'))}</textarea></label>
-    <small>Enter up to 10 exact email addresses, one per line. Older messages are skipped.</small>
+    <small>Enter up to 10 exact email addresses, one per line. Use Review older emails for a previous date.</small>
     <label class="check"><input type="checkbox" name="auto" ${m.connected&&!m.auto?'':'checked'}>Automatically save clear transactions</label>
     <small>Unclear amounts, possible duplicates and balance mismatches go to review. Turn this off to review every detected transaction.</small>
     ${btn(m.connected?'Save settings':'Connect Gmail')}
-    ${m.connected?btn('Scan now','sync','secondary')+btn('Disconnect Gmail','disconnect','danger'):''}
+    ${m.connected?btn('Scan now','sync','secondary')+btn('Review older emails','pastAlerts','secondary')+btn('Disconnect Gmail','disconnect','danger'):''}
   </form>`,async f=>{
     const result=await api('gmail',{action:m.connected?'settings':'connect',senders:f.senders.trim().split(/[\s,;]+/),auto:!!f.auto})
     if(result.url){location.assign(result.url);return}
@@ -1041,9 +1198,11 @@ function openShortcut(action){
 }
 async function click(b){
   const {act,tab,id:key,month}=b.dataset
+  const feature=openFeature(b,{s,modal,select,input,amount,btn,save,api,draw,notify,sheet,reload,id,entryForm})
+  if(feature)return feature()
   if(tab){
     const {target,filter,category,group,plan,side}=b.dataset
-    s.tab=tab;s.q='';s.filter=filter||'';s.category=category||''
+    s.detailFilter=null;s.tab=tab;s.q='';s.filter=filter||'';s.category=category||''
     if(month)s.month=month
     draw()
     window.scrollTo(0,0)
@@ -1089,6 +1248,7 @@ async function click(b){
     }
     case 'clearCategory':s.category='';draw();root.querySelector('.filters')?.scrollIntoView({block:'start'});break
     case 'clearFilters':{
+      s.detailFilter=null
       s.q='';s.filter='';s.category='';draw()
       root.querySelector('.filters')?.scrollIntoView({block:'start'})
       root.querySelector('#filter')?.focus({preventScroll:true});break
@@ -1115,7 +1275,7 @@ async function click(b){
     case 'precision':s.exactRupees=!s.exactRupees;draw();break
     case 'mask':s.mask=!s.mask;draw();break
     case 'prev':case 'next':case 'period':
-      s.month=month||shift(s.month,act==='prev'?-1:1);draw();break
+      s.detailFilter=null;s.month=month||shift(s.month,act==='prev'?-1:1);draw();break
     case 'refresh':sheet.close();await reload();notify('Up to date.');break
     case 'income':case 'expense':openShortcut(act);break
     case 'entry':{
@@ -1129,6 +1289,16 @@ async function click(b){
     case 'removeCardPayment':if(confirm('Remove this card repayment? Both the bank debit and card credit will be reversed.'))await save({op:'removeCardPayment',id:key});break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break
     case 'emiExpense':emiForm(s.data.assets.find(a=>a.id===key),b.dataset.due);break
+    case 'editEmi':case 'reverseEmi':{
+      const t=s.data.transactions.find(t=>t.id===key&&t.emiLoanId)
+      const loan=getAsset(t?.emiLoanId)
+      if(!loan)throw Error('Refresh the loan history.')
+      if(act==='editEmi')return emiForm(loan,null,key)
+      const saved=loan.emi.receipts?.[key]
+      const consequence=saved?.original?'The original expense will remain as a separate entry.':saved?.review?'The debit will be removed and the original alert returned to review.':'The linked expense will be removed.'
+      if(confirm('Reverse this payment and restore the loan schedule? '+consequence))await save({op:'reverseEmi',id:loan.id,transactionId:key})
+      break
+    }
     case 'emiDetails':{
       const t=s.data.transactions.find(t=>t.id===key&&t.emiLoanId)
       if(!t)throw Error('Refresh the EMI expense.')
@@ -1138,6 +1308,44 @@ async function click(b){
     case 'navRefresh':{
       const row=await api('nav',{})
       Object.assign(s,row);draw();notify('Latest available AMFI NAV checked.');break
+    }
+    case 'renewDeposit':{
+      const a=getAsset(key)
+      modal('Renew deposit',`<form><b>${esc(a.name)}</b>
+        <small>Record a completed renewal. No bank movement or income will be added.</small>
+        ${input('value','Renewed principal · '+a.currency,a.value,amount+' min="0.01"')}
+        <div class="pair">${input('depositDate','Renewal date',a.position?.maturity||today(),'type="date" required max="'+today()+'"')}${input('maturity','New maturity','','type="date" required')}</div>
+        ${input('interestRate','Annual interest (%)',a.interestRate,'type="number" required step="0.0001" min="0" max="100"')}
+        ${select('frequency','Interest method',profiles.Deposit.find(([k])=>k==='frequency')[2],a.position?.frequency)}
+        ${btn('Save renewal')}</form>`,f=>save({op:'renewDeposit',id:key,...f,value:Number(f.value),interestRate:Number(f.interestRate)}))
+      break
+    }
+    case 'undoMissedSip':{
+      const plan=Number(b.dataset.plan),due=getAsset(key)?.sips?.[plan]?.history?.at(-1)?.due
+      if(confirm('Reopen this instalment without recording a payment?'))await save({op:'undoMissedSip',id:key,plan,due})
+      break
+    }
+    case 'missSip':{
+      const plan=Number(b.dataset.plan),due=getAsset(key)?.sips?.[plan]?.due
+      if(confirm('Skip this instalment and advance the schedule without recording a payment?'))await save({op:'missSip',id:key,plan,due})
+      break
+    }
+    case 'corporateAction':{
+      const a=getAsset(key)
+      modal('Split or bonus',`<form><b>${esc(a.name)}</b><small>${esc(a.holding.quantity)} shares · Total cost and holding value stay unchanged. Update the market price separately.</small>
+      ${select('event','Event',['Split','Bonus'],'Split')}${input('quantity','Total shares after event','','type="number" required min="0.000001" step="0.000001"')}
+      ${input('date','Effective date',today(),'type="date" max="'+today()+'" required')}${btn('Adjust shares')}</form>`,f=>save({op:'stockAction',id:key,event:f.event,quantity:Number(f.quantity),date:f.date}));break
+    }
+    case 'buyHolding':case 'sellHolding':investmentForm(getAsset(key),{},false,act==='sellHolding');break
+    case 'editInvestment':{
+      const t=s.data.transactions.find(x=>x.id===key),base=reverseTrade(s.data,t)
+      investmentForm(base.assets.find(a=>a.id===t.holdingId),t,false,t.type==='redemption',t.plan??null,base)
+      break
+    }
+    case 'reverseInvestment':{
+      const t=s.data.transactions.find(x=>x.id===key)
+      if(confirm(t?.correction?.original?'Restore the original bank entry and undo the investment changes?':'Reverse this transaction and restore the previous holding and schedule?'))await save({op:'reverseInvestment',id:key})
+      break
     }
     case 'sip':sipForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
     case 'sipSetup':sipSetupForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
@@ -1169,6 +1377,7 @@ async function click(b){
     case 'review':{
       const t=s.data.reviews.find(t=>t.id===key)
       if(!t){reviewList();notify('This alert has already been reviewed.');break}
+      if(t.cardBill)return reviewCardBill(t)
       entryForm(t,true);break
     }
     case 'mail':s.mail=await api('gmail',{action:'status'});draw();gmailForm();break
@@ -1195,12 +1404,23 @@ async function click(b){
     case 'sipReview':sipReview();break
     case 'investDetails':investmentDetails(s.data.transactions.find(t=>t.id===key));break
     case 'undoSip':if(confirm('Restore the original expense without changing the bank balance?'))await save({op:'undoSip',id:key});break
+    case 'editTransfer':transferForm(key);break
+    case 'removeTransfer':if(confirm('Reverse the transfer and any related fee on both accounts?'))await save({op:'removeTransfer',id:key});break
+    case 'newRefund':refundForm(key);break
+    case 'editRefund':refundForm('',key);break
+    case 'removeRefund':if(confirm('Reverse this refund and restore the expense amount?'))await save({op:'removeRefund',id:key});break
+    case 'removeFinance':if(confirm('Reverse this single posting and update the agreement balance? A separate interest posting stays in your history.'))await save({op:'removeFinance',event:key});break
+    case 'lateInterest':{
+      const a=getAsset(key)
+      financeForm(a.kind==='Loan'?'repay':'collect',a,a.currency)
+      break
+    }
     case 'showTransfer':{
       const x=s.data.transactions.find(t=>t.id===key)
       if(!x?.transferId)throw Error('Refresh to see the latest transfer.')
       const pair=cardPair(x.id)
       modal(pair?'Credit card payment':'Transfer',s.data.transactions.filter(t=>t.transferId===x.transferId).map(t=>'<p>'+esc(t.title)+' · '+t.date+' · '+t.currency+' '+money(t.amount,t.currency)+'</p>').join('')+
-        (pair?`<small>One linked bank debit and card credit; not income or expense.</small><button type="button" class="primary" data-act="editCardPayment" data-id="${esc(pair.out.transferId)}">Edit payment</button>${erase('removeCardPayment',pair.out.transferId,'Remove payment')}`:''))
+        (pair?`<small>One linked bank debit and card credit; not income or expense.</small><button type="button" class="primary" data-act="editCardPayment" data-id="${esc(pair.out.transferId)}">Edit payment</button>${erase('removeCardPayment',pair.out.transferId,'Remove payment')}`:`<button class="primary" data-act="editTransfer" data-id="${esc(x.transferId)}">Edit transfer</button>${erase('removeTransfer',x.transferId,'Reverse transfer')}`))
       break
     }
     case 'useSenders':{
@@ -1208,7 +1428,7 @@ async function click(b){
       box.value=[...new Set([box.value,...s.data.assets.filter(a=>!a.inactive).map(a=>a.info?.senders||'')].join(',').split(/[,;\s]+/).filter(Boolean))].join('\n');break
     }
     case 'profile':
-      modal('Settings',`<div class="stack"><b>${esc(s.email)}</b><small>Private Google sign-in · 30-day session</small>${btn('Master Data','master')}${btn('Help & user guide','help','secondary')}${btn('Manage Gmail','mail','secondary')}${btn('Profile & security','security','secondary')}${btn('Export ledger backup','exportLedger','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
+      modal('Settings',`<div class="stack"><b>${esc(s.email)}</b><small>WealthWise 3.1 · Google sign-in · 30-day session</small>${btn('Master Data','master')}${btn('Help & user guide','help','secondary')}${btn('Manage Gmail','mail','secondary')}${btn('Profile & security','security','secondary')}${btn('Imports & reconciliation','journal','secondary')}${btn('Payment reminders','alerts','secondary')}${btn('Backup & restore','backup','secondary')}${btn('Install app','install','secondary')}${btn('Sign out','logout','danger')}</div>`);break
     case 'logout':pendingShortcut='';await api('login',{});signedOut();sessionChannel?.postMessage({signedOut:true});break
   }
 }
@@ -1252,22 +1472,13 @@ document.addEventListener('change',e=>{
   if(el.id==='currency'){s.currency=el.value;try{localStorage.setItem('ww-display',s.currency)}catch{}draw()}
   if(el.id==='filter'){s.category='';s.filter=el.value;draw()}
   if(el.form?.id==='assetForm'&&['kind','fundType','currency','emiEnabled','emiBalanceMode'].includes(el.name)){
-    if(el.name==='kind'&&el.value==='SIP'&&!el.form.elements.schemeCode.value)el.form.elements.currency.value='INR'
+    if(el.name==='kind'&&el.value==='SIP'&&!el.form.elements.schemeCode.value){el.form.elements.currency.value='INR';$('#useNav').checked=true}
     assetHint()
   }
   if(el.form?.id==='entryForm'){
     const fields=el.form.elements
-    if(el.name==='type'&&el.value==='transfer')return transferForm()
+    if(!el.isConnected)return
     if(el.name==='type')fields.typeId.innerHTML=options([['','Standard'],...catalog(s.data,'types').filter(m=>m.basis===el.value&&!m.inactive).map(m=>[m.id,m.name])])
-    if(el.name==='type'&&['lend','borrow','collect','repay'].includes(el.value)){
-      const mode=el.value
-      if(['lend','borrow'].includes(mode))return financeForm(mode,null,fields.currency.value)
-      const receive=mode==='collect'
-      const open=s.data.assets.filter(a=>a.agreement&&a.value>0&&a.kind===(receive?'Other':'Loan'))
-      return modal(receive?'Receive repayment':'Make repayment',open.length?
-        '<p>Select an outstanding balance</p>'+open.map(a=>`<button class="row" data-act="${mode}" data-id="${esc(a.id)}"><span class="grow">${esc(a.name)} · ${a.agreement.due}</span>${a.currency} ${money(a.value,a.currency)}</button>`).join(''):
-        '<p>No outstanding '+(receive?'loans to collect':'loans to repay')+'. Repayments require an existing agreement.</p>'+btn('Back to transaction','entry','secondary'))
-    }
     if(el.name==='type'&&transactionGroups[el.value]){
       const adding=addingCategory(el.form)
       fields.category.innerHTML=categoryOptions(el.value)
@@ -1298,8 +1509,7 @@ document.addEventListener('paste',e=>{
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e})
 window.addEventListener('online',()=>{if(!sheet.open&&!busy)run(reload)})
 window.addEventListener('offline',()=>notify('Offline. Reconnect to save or refresh.'))
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&s.data&&!busy&&!sheet.open)run(reload)})
-window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
+
 setInterval(()=>{if(!document.hidden&&s.data&&!sheet.open&&!busy&&!$('#search:focus'))run(reload)},300000)
 if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>notify('App installation is unavailable here.'))
 if(query.size)history.replaceState(null,'','/')
@@ -1324,7 +1534,7 @@ function agreementDetails(a){
 }
 
 // An absent edit argument creates a new posting. A null opening has no bank history.
-function financeForm(mode,a,code=s.currency,edit){
+function financeForm(mode,a,code=s.currency,edit,draft={}){
   const editing=edit!==undefined,start=['lend','borrow'].includes(mode),loss=mode==='loss'
   const openingOnly=edit===null,needsAccount=!loss&&!openingOnly
   const title=editing?{lend:'Edit loan',borrow:'Edit loan',collect:'Edit repayment received',repay:'Edit repayment paid',loss:'Edit write-off',interest:'Edit interest'}[mode]
@@ -1334,18 +1544,19 @@ function financeForm(mode,a,code=s.currency,edit){
     .map(b=>[b.id,b.name+(b.last4?' · '+b.last4:'')+' · '+b.currency+(b.inactive?' · Inactive':'')])
   if(needsAccount&&!accounts.length)return modal(title,'<p>Add a bank or cash account in Asset management first'+(a?' in '+a.currency:'')+'.</p>')
   const g=a?.agreement,amountLabel=start?(mode==='lend'?(editing?'Amount lent':'Amount to lend'):(editing?'Amount borrowed':'Amount to borrow')):mode==='interest'?'Interest amount':loss?'Amount written off':'Principal'
-  const principal=editing?(start?g.original:edit.amount):a?.value??''
-  const date=editing?(start?g.date:edit.date):today()
+  const principal=editing?(start?g.original:edit.amount):draft.amount??(a?(loss?a.value:principalDue(a)):'')
+  const date=editing?(start?g.date:edit.date):(draft.date||today())
   const dateField=input('date',openingOnly?'Start date':'Transaction date',date,'type="date" required max="'+today()+'"')
   const allowInterest=!editing&&!start&&!loss
-  modal(title,`<form>
+  modal(title,`<form id="financeForm">
     ${start?input('name','Person or company',a?.name,'required maxlength="80" list="contacts"')+'<datalist id="contacts">'+options(catalog(s.data,'people').filter(p=>!p.inactive).map(p=>p.name))+'</datalist>'
       :'<b>'+esc(a.name)+' · Outstanding '+a.currency+' '+money(a.value,a.currency)+'</b>'}
     ${openingOnly?'<small>This opening balance has no bank transaction. Editing it only updates the agreement.</small>'
       :loss?'<small>Reduces the amount owed without changing cash or monthly expenses.</small>'
-      :select('account','Account · currency',[['','Choose account'],...accounts],edit?.assetId||'')}
+      :select('account','Account · currency',[['','Choose account'],...accounts],edit?.assetId||draft.assetId||(accounts.length===1?accounts[0][0]:''))}
     ${input('principal',amountLabel+(a?' ('+a.currency+')':''),principal,amount+(allowInterest?' min="0"':' min="0.01"'))}
-    ${start?'<div class="pair agreementDates">'+dateField+input('due','Expected repayment',g?.due,'type="date" required')+'</div>'
+    ${start?'<div class="pair agreementDates">'+dateField+input('due','First or full repayment',g?.firstDue||g?.due,'type="date" required')+'</div>'
+      +input('instalment','Monthly principal (optional)',g?.instalment??'',amount.replace('required','')+' min="0.01"')
       +input('rate','Annual interest % (optional)',g?.rate??'','type="number" min="0" max="1000" step="any"'):dateField}
     ${allowInterest?input('interest','Actual interest (additional)',0,amount+' min="0"'):''}
     ${openingOnly?'':input('note','Note',edit?.note,'maxlength="400"')+`
@@ -1353,7 +1564,8 @@ function financeForm(mode,a,code=s.currency,edit){
       <label>${edit?.file?'Replace attachment':'Attachment'} · PDF, PNG or JPEG up to 20 KB<input type="file" name="proof" accept="application/pdf,image/png,image/jpeg"></label>`}
     ${editing?(openingOnly?'':'<small>Changes apply to this entry only. Other payments stay in your history.</small>'):
       mode==='lend'?'<small>Principal is a cash outflow, not an expense. Use Receive repayment when the money comes back.</small>':mode==='collect'?'<small>Principal recovered reduces the outstanding loan. Only interest counts as income.</small>':mode==='borrow'?'<small>Borrowed principal is a cash inflow, not income.</small>':mode==='repay'?'<small>Principal repaid is a cash outflow, not an expense. Only interest counts as an expense.</small>':''}
-    ${editing?'':'<small>Record only new activity. Avoid duplicating existing balances or imported transactions. Rates are for reference.</small>'}
+    ${!editing&&needsAccount?'<div class="stack" data-matches></div>':''}
+    ${edit?erase('removeFinance',edit.id,start?'Reverse loan and remove agreement':'Reverse this posting'):''}
     ${btn(editing?'Save changes':title)}
     ${editing?`<button type="button" class="textbtn" data-act="agreement" data-id="${esc(a.id)}">Back to agreement</button>`:''}
     </form>`,async f=>{
@@ -1370,10 +1582,12 @@ function financeForm(mode,a,code=s.currency,edit){
       }
       if(loss&&!confirm(editing?'Update this write-off and the outstanding principal?':'Write off this outstanding principal? No cash movement will be recorded.'))return
       const details={mode,id:a?.id||id(),account:f.account,date:f.date,note:f.note,file,principal:Number(f.principal),
-        ...(start?{due:f.due,name:f.name,rate:f.rate?Number(f.rate):null}:{})}
+        ...(start?{due:f.due,name:f.name,rate:f.rate?Number(f.rate):null,instalment:f.instalment?Number(f.instalment):null}:{})}
       if(editing)return save({op:'editFinance',...details,event:edit?.id??null})
-      await save({op:'finance',...details,event:id(),extra:id(),interest:Number(f.interest||0)})
+      checkDraft(draft,f.match)
+      await save({op:'finance',...details,event:id(),extra:id(),interest:Number(f.interest||0),match:f.match,distinct:!!f.distinct,source:draft.source||'manual'})
     })
+  if(!editing&&needsAccount)financeMatches($('#financeForm'),mode,draft)
 }
 
 const sections={Bank:'Bank accounts','Credit card':'Credit cards',assets:'Asset types',types:'Transaction types',expense:'Expense categories',income:'Income categories',people:'People & companies',methods:'Payment methods'}
@@ -1415,6 +1629,7 @@ function masterEdit(g,key){
     ${g==='types'?r?'<small>Fixed accounting rule · '+esc(r.basis||r.id)+'</small>':select('basis','Accounting rule',[['expense','Expense'],['income','Income']]):''}
     ${g==='people'?input('note','Contact details or note',r?.note,'maxlength="200"'):''}
     ${g==='assets'&&!r?.core?'<label class="check"><input type="checkbox" name="invest" '+(r?.includeInInvesting?'checked':'')+'> Include in Investing</label>':''}
+    ${cat&&r&&!r.core?'<button type="button" class="textbtn" data-act="merge" data-group="'+g+'" data-id="'+esc(key)+'">Merge into another category</button>':''}
     ${r?.core&&g==='types'?'<small>Core transaction types stay available.</small>':statusField(r)}
     ${btn('Save changes')}${r&&!r.core?erase('masterDelete',esc(key),'Delete unused record').replace('data-id=', 'data-group="'+g+'" data-id='):''}</form>`,f=>
     masterSave(g,{op:'master',group:g,id:key||id(),name:f.name,inactive:f.status==='Inactive',parent:f.parent,basis:r?.basis||f.basis,note:f.note,includeInInvesting:!!f.invest}))
@@ -1449,6 +1664,7 @@ function bankForm(kind,a){
       for(const k of ['current','limit','billing','payment','value'])rest[k]=rest[k]?Number(rest[k]):null
       const action={...rest,op:'account',id:a?.id||id(),kind,inactive:status==='Inactive'}
       const next=apply(s.data,action)
+      if((!a||a.name!==action.name)&&duplicateAsset(s.data,action)&&!confirm('A similar account already exists. Save a separate account?'))return
       if(rest.current!=null&&!confirm('Set opening amount to '+f.currency+' '+money(next.assets.find(x=>x.id===a.id).value,f.currency)+' to reconcile?'))return
       await masterSave(kind,action)
     })
@@ -1471,20 +1687,8 @@ function preferences(){
       await save({op:'preference',currency:f.currency});s.currency=f.currency;draw()
     })
 }
-function transferForm(){
-  const list=[['','Select account'],...s.data.assets.filter(a=>!a.inactive&&['Bank','Cash','Credit card'].includes(a.kind)).map(a=>[a.id,a.name+' · '+a.currency])]
-  modal('Transfer',`<form><small>Between accounts of the same currency. Both sides are recorded together and excluded from income and expenses.</small>
-    ${select('from','From',list)}${select('to','To',list)}${input('amount','Amount','',amount+' min="0.01"')}${input('date','Date',today(),'type="date" required')}${btn('Record transfer')}</form>`,
-    async f=>{
-      const from=getAsset(f.from),to=getAsset(f.to)
-      if(isPayingAccount(from)&&to?.kind==='Credit card'&&from.currency===to.currency)
-        return cardPaymentForm(to,{from:from.id,draft:{amount:Number(f.amount),date:f.date,currency:to.currency}})
-      return save({...f,op:'transfer',id:id(),other:id(),amount:Number(f.amount)})
-    })
-}
-
 function sipReview(){
-  const rows=s.data.transactions.filter(t=>t.type==='expense'&&!t.agreementId&&!t.transferId&&!t.emiLoanId&&!t.emiDue)
+  const rows=s.data.transactions.filter(t=>t.type==='expense'&&!t.refundCount&&!t.agreementId&&!t.transferId&&!t.emiLoanId&&!t.emiDue)
     .sort((a,b)=>Number(sipHint(b))-Number(sipHint(a))||b.date.localeCompare(a.date))
   const funds=s.data.assets.filter(isSip)
   const optionsFor=t=>{
@@ -1528,6 +1732,11 @@ function investmentDetails(t){
     ${t.sipDue?'<small>Confirmed instalment · '+esc(t.sipDue)+'</small>':''}
     ${t.pendingUnits?'<small>Units were pending at entry. Check total allotted units in Assets.</small>':''}
     ${t.type==='redemption'?'<p>Realised gain / loss · '+(t.cost==null?'Cost not supplied':money(t.amount-t.cost,t.currency))+'</p>':''}
+    ${t.grams?'<small>'+esc(t.grams)+' g</small>':''}
+    ${t.quantity?'<small>'+esc(t.quantity)+' shares · Brokerage included '+money(t.brokerage||0,t.currency)+'</small>':''}
+    ${t.holdingId?(t.correction&&asset?.lastTrade===t.id?
+      '<button class="secondary" type="button" data-act="editInvestment" data-id="'+esc(t.id)+'">Edit transaction</button>'+erase('reverseInvestment',t.id,'Reverse transaction'):
+      '<small>'+(t.correction?'Correct newer transactions for this holding first.':'This historical entry has no saved prior balance. Reconcile against the original statement.')+'</small>'):''}
     ${t.reclassified&&!t.holdingId?erase('undoSip',t.id,'Restore original expense'):''}
     ${btn('Close','close','secondary')}</div>`)
 }
@@ -1544,21 +1753,24 @@ function investmentPicker(t={},review=false,sale=false){
     investmentForm(a,t,review,sale)
   })
 }
-function investmentForm(a,t={},review=false,sale=false,forced=null){
-  const code=a.currency,tracked=a.navHolding
+function investmentForm(a,t={},review=false,sale=false,forced=null,base=null){
+  const code=a.currency,tracked=a.navHolding,stock=a.kind==='Stocks',data=base||s.data,editing=!!base
+  const gold=a.kind==='Gold'&&a.position?.grams!=null&&a.position?.gramPrice!=null
+  const collect=sale&&profileType(data,a)==='Receivable'
+  const withdrawal=sale&&isDeposit(data,a)
   const plans=(a.sips||[]).map((p,j)=>({p,j})).filter(({p})=>!sale&&sipDue(p))
   const match=plans.filter(({p})=>p.amount===t.amount&&Math.abs(Date.parse(t.date)-Date.parse(p.due))<=7*86400000)
-  const pre=forced??(match.length===1?match[0].j:null)
-  const debit=s.data.transactions.filter(x=>x.currency===code&&x.assetId&&!x.agreementId&&!x.sipDue&&!x.emiLoanId&&!x.emiDue&&
+  const pre=forced??(!editing&&match.length===1?match[0].j:null)
+  const debit=data.transactions.filter(x=>!x.refundCount&&!x.holdingId&&x.currency===code&&x.assetId&&!x.agreementId&&!x.sipDue&&!x.emiLoanId&&!x.emiDue&&
     (sale?x.type==='income':x.type==='expense'||x.type==='investment'&&(!x.holdingId||x.holdingId===a.id)))
   const acct=s.data.assets.filter(b=>['Bank','Cash','Credit card'].includes(b.kind)&&b.currency===code&&!b.inactive)
-  const account=t.assetId||matchAsset(s.data,t)?.id
+  const account=t.assetId||matchAsset(s.data,t)?.id||a.sips?.[pre]?.account||(acct.length===1?acct[0].id:'')
   const due=pre==null?null:a.sips[pre],date=t.date||due?.due||today()
   const same=x=>x.amount===(t.amount||due?.amount)&&Math.abs(Date.parse(x.date)-Date.parse(date))<=7*86400000
   const candidates=debit.filter(same)
   const existing=!review&&t.id&&debit.some(x=>x.id===t.id)?t.id:''
-  if(!review&&t.id&&s.data.transactions.some(x=>x.id===t.id)&&!existing)throw Error('Select the original account currency.')
-  const title=sale?'Investment Redemption':'Investment'
+  if(!review&&t.id&&data.transactions.some(x=>x.id===t.id)&&!existing)throw Error('Select the original account currency.')
+  const title=editing?'Edit transaction':collect?'Record collection':withdrawal?'Record withdrawal':sale?'Investment Redemption':'Investment'
   modal(title,`<form id="investBooking"><b>${esc(a.name)} · ${code}</b>
     ${plans.length?select('plan','SIP instalment',[['','Separate purchase · no schedule change'],...plans.map(({j,p})=>[String(j),'Plan '+(j+1)+' · '+p.due+' · '+money(p.amount,code)])],pre==null?'':String(pre)):''}
     ${candidates.length?'<small class="warn">Possible matching payment found. Reuse it if it is the same debit or credit.</small>':''}
@@ -1566,19 +1778,21 @@ function investmentForm(a,t={},review=false,sale=false,forced=null){
     ${select('account','Account',[['','Choose account'],...acct.map(b=>[b.id,b.name])],account)}
     ${input('title','Description',t.title||a.name,'required maxlength="120"')}
     <div class="pair">${input('amount',sale?'Proceeds':'Contribution',t.amount??due?.amount,amount+' min="0.01"')}${input('date','Payment date',date,'type="date" required max="'+today()+'"')}</div>
-    ${sale?input('cost','Original cost of portion sold (optional)','',amount.replace('required','')+' min="0"')+'<small>Realised gain = proceeds less cost. Record brokerage separately as an expense.</small>':''}
-    ${tracked?input('units','Total allotted units after payment',tracked.units,'type="number" min="0" step="0.000001" required')+
+    ${gold?input('grams',sale?'Grams sold':'Grams purchased',t.grams,'type="number" min="0.000001" step="0.000001" required'):''}
+    ${stock?'<div class="pair">'+input('quantity',sale?'Shares sold':'Shares bought',t.quantity,'type="number" min="0.000001" step="0.000001" required')+input('brokerage','Brokerage',t.brokerage??0,amount+' min="0"')+'</div><small>Enter the net bank amount, including any brokerage. Cost and gains use that amount.</small>':''}
+    ${sale&&!stock&&!collect?input('cost','Cost of portion sold',t.cost??(withdrawal?a.value:''),amount.replace('required',a.position?.invested!=null?'required':'')+' min="0"')+'<small>Realised gain equals proceeds less cost. Leave blank if unknown.</small>':''}
+    ${stock||gold||collect?'':tracked?input('units','Total allotted units after payment',editing?t.correction.after.units:tracked.units,'type="number" min="0" step="0.000001" required')+
       '<small>Enter the total from the statement, including this trade. The latest available NAV is applied. If allotment is pending, leave units unchanged and update them in Assets later.</small>':
-      input('value','Total holding value after payment',a.value,amount+' min="0"')+'<small>Current value '+money(a.value,code)+'. Confirm the new total, including this trade. Keep the value unchanged if already reflected.</small>'}
+      input('value','Total holding value after payment',editing?t.correction.after.value:withdrawal?0:a.value,amount+' min="0"')+'<small>Current value '+money(a.value,code)+'. Confirm the new total, including this trade. Keep the value unchanged if already reflected.</small>'}
     <small id="tradePreview"></small>
-    ${btn(sale?'Confirm redemption':'Confirm investment')}${btn('Cancel','close','secondary')}</form>`,async f=>{
+    ${btn(editing?'Save correction':collect?'Confirm collection':withdrawal?'Confirm withdrawal':sale?'Confirm redemption':'Confirm investment')}${btn('Cancel','close','secondary')}</form>`,async f=>{
     const old=debit.find(x=>x.id===(existing||f.reuse))
     const plan=forced??(f.plan?Number(f.plan):null)
     const amountPaid=old?.amount??Number(f.amount),paymentDate=old?.date||f.date
-    const action={op:'invest',type:sale?'redemption':'investment',holding:a.id,id:old?.id||id(),existing:!!old,source:t.source||'manual',
+    const action={op:'invest',type:sale?'redemption':'investment',holding:a.id,id:editing?t.id:old?.id||id(),existing:!!old,source:t.source||'manual',
       review:review?t.id:null,account:old?.assetId||f.account,amount:amountPaid,date:paymentDate,title:old?.title||f.title,
-      cost:f.cost?Number(f.cost):null,plan,due:plan==null?null:a.sips[plan].due,
-      ...(tracked?{units:Number(f.units),pending:!sale&&Number(f.units)===tracked.units}:{value:Number(f.value)})}
+      cost:collect?amountPaid:f.cost?Number(f.cost):null,plan,due:plan==null?null:a.sips[plan].due,
+      ...(gold?{grams:Number(f.grams)}:stock?{quantity:Number(f.quantity),brokerage:Number(f.brokerage)}:collect?{value:Math.round((a.value-amountPaid)*100)/100}:tracked?{units:Number(f.units),pending:!sale&&Number(f.units)===tracked.units}:{value:Number(f.value)})}
     if(!old&&debit.some(x=>x.amount===amountPaid&&Math.abs(Date.parse(x.date)-Date.parse(paymentDate))<=7*86400000)){
       if(!confirm('Another payment of this amount exists within seven days. Only continue if this is a different payment.'))return
       action.distinct=true
@@ -1586,20 +1800,21 @@ function investmentForm(a,t={},review=false,sale=false,forced=null){
     if(!old&&!sale&&plans.some(({p})=>p.amount===amountPaid&&Math.abs(Date.parse(p.due)-Date.parse(paymentDate))<=7*86400000)&&plan==null&&!confirm('This looks like a due SIP. Continue without advancing its schedule?'))return
     if(old&&review&&(old.amount!==t.amount||old.currency!==t.currency||t.assetId&&old.assetId!==t.assetId))throw Error('Choose the matching alert payment.')
     if(!tracked&&action.value===a.value&&!confirm('Keep the current holding value unchanged? Only confirm if the trade is already reflected.'))return
-    await save(action)
+    await save(editing?{op:'editInvestment',id:t.id,replacement:action}:action)
   })
   const form=$('#investBooking'),el=form.elements
-  if(forced!=null&&el.plan)el.plan.disabled=true
-  if(existing)el.reuse.disabled=true
+  if((editing||forced!=null)&&el.plan)el.plan.disabled=true
+  if(existing||editing)el.reuse.disabled=true
   function preview(){
     const old=debit.find(x=>x.id===el.reuse.value)
     for(const k of ['account','title','amount','date'])el[k].disabled=!!old
     if(old){el.account.value=old.assetId;el.amount.value=old.amount;el.date.value=old.date;el.title.value=old.title}
     const msg=old?'Existing entry reused. No additional bank movement.':(sale?'Account credit':'Account debit')+' · '+code+' '+money(Number(el.amount.value),code)
-    $('#tradePreview').textContent=msg
+    $('#tradePreview').textContent=msg+(collect?' · Remaining '+money(a.value-Number(el.amount.value),code):stock?' · Shares after trade '+(Math.round(((a.holding?.quantity??0)+(sale?-1:1)*Number(el.quantity.value))*1e6)/1e6):'')
   }
   el.reuse.onchange=preview;el.amount.oninput=preview
-  if(el.plan)el.plan.onchange=()=>{const p=a.sips[el.plan.value];if(p&&!el.reuse.value){el.amount.value=p.amount;el.date.value=p.due}preview()}
+  if(stock)el.quantity.oninput=preview
+  if(el.plan)el.plan.onchange=()=>{const p=a.sips[el.plan.value];if(p&&!el.reuse.value){el.amount.value=p.amount;el.date.value=p.due;if(p.account)el.account.value=p.account}preview()}
   preview()
 }
 
@@ -1608,25 +1823,32 @@ function commitmentList(){
   modal('Other commitments',`<div class="stack">
     <p>Schedule rent, bills or other payments. EMIs, SIPs and borrowed amounts with due dates already appear in Upcoming payments.</p>
     ${btn('Add commitment','budgetItem')}
-    <small>Record the payment in Income &amp; expenses first. Mark paid here to clear it or advance a monthly due date.</small>
+    <small>Confirm once using an existing entry, a Gmail alert or a new transaction. Mark paid only when the balance already includes it.</small>
     ${items.map(it=>`<div class="commitment">
       <div class="line"><b>${esc(it.name)}</b><b>${esc(it.currency)} ${s.mask?'••••':money(it.amount,it.currency)}</b></div>
-      <small>${it.paid?'Paid':it.repeat==='monthly'?'Monthly':'One time'} · ${budgetDate(it.due)}</small>
+      <small>${it.type==='income'?'Income · ':''}${it.paid?'Paid':it.repeat==='monthly'?'Monthly':'One time'} · ${budgetDate(it.due)}</small>
       <div class="line">
-        ${it.paid?'':`<button class="textbtn" data-act="budgetPaid" data-id="${esc(it.id)}">Mark paid</button><button class="textbtn" data-act="budgetItem" data-id="${esc(it.id)}">Edit</button>`}
+        ${it.paid?'':`<button class="textbtn" data-act="showBill" data-id="${esc(it.id)}">${it.type==='income'?'Confirm receipt':'Confirm payment'}</button><button class="textbtn" data-act="budgetPaid" data-id="${esc(it.id)}">Mark paid</button><button class="textbtn" data-act="budgetItem" data-id="${esc(it.id)}">Edit</button>`}
         ${erase('budgetRemove',esc(it.id),'Remove')}
       </div>
+      ${it.payments?.length?`<details><summary>History · ${it.payments.length}</summary>${it.payments.map(p=>'<small>'+esc(p.date)+' · '+(s.mask?'••••':money(p.amount,it.currency))+' · due '+esc(p.due)+'</small>').join('')}<button class="textbtn" data-act="unlinkBill" data-id="${esc(it.id)}">Unlink latest payment</button></details>`:''}
     </div>`).join('')}
   </div>`)
 }
 function commitmentForm(key){
   const it=s.data.budget?.items.find(item=>item.id===key)
   modal(it?'Edit commitment':'Add commitment',`<form>
+    ${select('type','Transaction type',[['expense','Expense'],['income','Income']],it?.type||'expense')}
     ${input('name','Payment name',it?.name,'required maxlength="80" placeholder="Rent, utilities, school fees"')}
     <div class="pair">${input('amount','Amount',it?.amount,amount+' min="0.01"')}${select('currency','Currency',currencies,it?.currency||s.currency)}</div>
     ${input('due','Next unpaid date',it?.due||today(),'type="date" required')}
     ${select('repeat','Repeat',[['once','One time'],['monthly','Monthly']],it?.repeat||'once')}
-    <small>This adds a payment reminder without creating a bank entry.</small>
+    ${select('account','Preferred account',entryAccounts(s.data),it?.account)}
+    ${select('category','Category',[['','Automatic'],...categoriesFor(s.data,it?.type||'expense')],it?.category)}
+    <small>Confirm each occurrence before it affects your balance.</small>
     ${btn('Save commitment')}${btn('Back','commitments','secondary')}
-  </form>`,async f=>save({op:'budgetItem',id:key||id(),...f,amount:Number(f.amount)}))
+  </form>`,async f=>save({op:'budgetItem',id:key||id(),...f,account:f.account||null,category:f.category||null,amount:Number(f.amount)}))
+  const fields=inside.querySelector('form').elements
+  fields.type.onchange=()=>{fields.category.innerHTML=options([['','Automatic'],...categoriesFor(s.data,fields.type.value)],'')}
+  fields.account.onchange=()=>{if(fields.account.value)fields.currency.value=getAsset(fields.account.value).currency}
 }

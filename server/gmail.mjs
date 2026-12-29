@@ -182,3 +182,35 @@ export async function sync(identity) {
     throw error(message, conflict ? 409 : 502)
   }
 }
+
+// On-demand, review-only history. Search a single Dubai calendar day, keep
+// the normal sync cursor untouched and reuse the same mailbox lease.
+export async function historical(identity,date){
+  const {id,email}=account(identity)
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())
+  const start=Date.parse(date+'T00:00:00+04:00'),end=start+86400000
+  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(start)||new Date(start+14400000).toISOString().slice(0,10)!==date||
+     date>today||Date.parse(today)-Date.parse(date)>89*86400000)throw error('Choose a valid date in the past 90 days.')
+  const lease=new Date(Date.now()+90000).toISOString()
+  const conn=await patchConnection(id,{lease_until:lease},'free')
+  if(!conn)throw error('Connect Gmail or wait for the current scan to finish.',409)
+  try{
+    if(conn.email?.toLowerCase()!==email.toLowerCase())throw error('Reconnect the matching Gmail account.',403)
+    const tokens=await token({grant_type:'refresh_token',refresh_token:unseal(conn.encrypted_token,id)})
+    const q='{'+conn.senders.map(s=>'from:'+s).join(' ')+'} after:'+(start/1000-1)+' before:'+end/1000
+    const list=await gmail(tokens.access_token,'messages?'+new URLSearchParams({q,maxResults:'200'}))
+    const row=await load(id),d=row.data
+    const unseen=(list.messages||[]).filter(m=>!d.processed.includes(messageKey(conn.email,m.id)))
+    const messages=await Promise.all(unseen.slice(0,10).map(m=>gmail(tokens.access_token,'messages/'+encodeURIComponent(m.id)+'?format=full')))
+    const settings={...conn,scan_from:new Date(start).toISOString(),auto:false}
+    let count=0
+    for(const m of messages)if(Number(m.internalDate)>=start&&Number(m.internalDate)<end&&ingest(d,settings,m)==='review')count++
+    if(messages.length){
+      d.processed=d.processed.slice(-5000)
+      await commit(id,d,row.revision,lease)
+    }
+    return count+' alerts sent to review.'+(unseen.length>10?' Repeat for the next batch.':list.nextPageToken?' Search limited to 200 messages.':'')
+  }finally{
+    await patchConnection(id,{lease_until:null},lease)
+  }
+}

@@ -283,4 +283,160 @@ test('dialog focus, EMI, credit card payments and Gmail reconciliation work with
   assert.equal(data.transactions.filter(t=>t.transferId===incoming.transferId).length,0)
 
 
+  // Edit the quantity-based profile, record a sale, correct it, then reverse.
+  const stock={id:id(),kind:'Stocks',name:'Test shares',currency:'AED',value:200,
+    holding:{quantity:10,averageCost:15,price:20,symbol:'DEMO',exchange:'DFM'}}
+  const sipFund={id:id(),kind:'Fund',name:'Test SIP',currency:'AED',value:100,fundType:'sip',
+    sips:[{status:'Active',amount:25,start:'2025-01-10',due:'2025-01-10',day:10,account:bank.id}]}
+  data={...data,assets:[...data.assets,stock,sipFund]}
+  await click('[data-act="refresh"]')
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="asset"][data-id="'+stock.id+'"]')
+  const position=$('#assetForm').elements
+  assert.equal(position.detail_quantity.value,'10')
+  position.detail_price.value='22'
+  position.detail_price.oninput()
+  assert.equal(position.value.value,'220')
+  await submitForm($('#assetForm'))
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  const updatedStock=()=>data.assets.find(a=>a.id===stock.id)
+  assert.equal(updatedStock().value,220)
+  await click('[data-act="asset"][data-id="'+stock.id+'"]')
+  await click('[data-act="sellHolding"]')
+  const order=$('#investBooking')
+  order.elements.quantity.value='2'
+  order.elements.amount.value='45'
+  order.elements.account.value=bank.id
+  await submitForm(order)
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  assert.equal(updatedStock().holding.quantity,8)
+  const sale=data.transactions.find(t=>t.holdingId===stock.id)
+  await click('nav [data-tab="flow"]')
+  await click('[data-act="investDetails"][data-id="'+sale.id+'"]')
+  await click('[data-act="editInvestment"]')
+  const corrected=$('#investBooking')
+  corrected.elements.quantity.value='3'
+  corrected.elements.amount.value='65'
+  await submitForm(corrected)
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  assert.equal(updatedStock().holding.quantity,7)
+  await click('[data-act="investDetails"][data-id="'+sale.id+'"]')
+  await click('[data-act="reverseInvestment"]')
+  assert.equal(updatedStock().holding.quantity,10)
+  assert.equal(updatedStock().value,220)
+  assert.equal(balance(data,bank),700)
+  await click('nav [data-tab="assets"]')
+  await click('[data-act="sip"][data-id="'+sipFund.id+'"]')
+  assert.equal($('#investBooking').elements.account.value,bank.id)
+  await click('#sheet [data-act="close"]')
+  await click('[data-act="asset"][data-id="'+sipFund.id+'"]')
+  await click('#sheet [data-act="sipSetup"]')
+  $('#sheet form').elements.status.value='Paused'
+  await submitForm($('#sheet form'))
+  assert.equal(sheet.open,false,$('#error')?.textContent)
+  assert.equal(data.assets.find(a=>a.id===sipFund.id).sips[0].status,'Paused')
+
+  // Use an isolated copy to exercise transfer, refund and borrowing forms.
+  {
+    const previous=data
+    const cash={id:id(),kind:'Cash',name:'Wallet',currency:'AED',value:0}
+    const india={id:id(),kind:'Bank',name:'INR current',currency:'INR',value:0}
+    const purchase={id:id(),type:'expense',amount:100,assetId:bank.id,currency:'AED',date:'2025-05-05',category:'Food',title:'Food',source:'manual'}
+    data={...emptyState(),assets:[bank,card,india,cash],transactions:[purchase]}
+    await click('[data-act="refresh"]')
+    await click('nav [data-tab="flow"]')
+    const choose=async type=>{
+      await click('[data-act="entry"]')
+      const field=$('#entryForm').elements.type
+      field.value=type
+      field.onchange()
+      await tick()
+    }
+    await choose('transfer')
+    const move=$('#transferForm')
+    move.elements.from.value=bank.id
+    move.elements.to.value=india.id
+    move.elements.amount.value='50'
+    move.elements.received.value='1100'
+    move.elements.fee.value='1.5'
+    move.elements.to.dispatchEvent(new window.Event('change',{bubbles:true}))
+    assert.match($('#transferPreview').textContent,/22.00000 INR/)
+    await submitForm(move)
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(balance(data,bank),848.5)
+    assert.equal(balance(data,india),1100)
+    const out=data.transactions.find(t=>t.type==='transferOut')
+    await click('[data-act="showTransfer"][data-id="'+out.id+'"]')
+    await click('[data-act="editTransfer"]')
+    $('#transferForm').elements.amount.value='60'
+    await submitForm($('#transferForm'))
+    assert.equal(balance(data,bank),838.5)
+    await click('[data-act="showTransfer"][data-id="'+out.id+'"]')
+    await click('[data-act="removeTransfer"]')
+    assert.equal(balance(data,bank),900)
+    await choose('refund')
+    const refund=$('#refundForm')
+    refund.elements.purchase.value=purchase.id
+    refund.elements.amount.value='35'
+    await submitForm(refund)
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(balance(data,bank),935)
+    await click('[data-act="editRefund"]')
+    await click('[data-act="removeRefund"]')
+    assert.equal(balance(data,bank),900)
+    await choose('borrow')
+    const borrowing=$('#financeForm')
+    borrowing.elements.account.value=bank.id
+    borrowing.elements.name.value='Test'
+    borrowing.elements.principal.value='100'
+    borrowing.elements.instalment.value='25'
+    borrowing.elements.due.value='2025-08-01'
+    borrowing.elements.date.value='2025-07-01'
+    await submitForm(borrowing)
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(balance(data,bank),1000)
+    const a=data.assets.find(r=>r.agreement)
+    await click('[data-act="agreement"][data-id="'+a.id+'"]')
+    await click('#sheet [data-act="repay"]')
+    assert.equal($('#financeForm').elements.principal.value,'25')
+    await click('#sheet [data-act="close"]')
+    data=previous
+    await click('[data-act="refresh"]')
+  }
+
+
+  // Confirm a recurring bill using a matching debit. No second charge.
+  {
+    const existing={...imported,id:id(),date:today,title:'Water'}
+    data={...emptyState(),assets:[bank],transactions:[existing]}
+    await click('[data-act="refresh"]')
+    await click('nav [data-tab="home"]')
+    await click('.payday [data-act="salary"]')
+    const salary=$('#salaryForm')
+    salary.elements.salaryDay.value='31'
+    salary.elements['wallet-'+bank.id].checked=true
+    await submitForm(salary)
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(data.budget.salaryDay,31)
+    await click('.payday [data-act="commitments"]')
+    await click('#sheet [data-act="budgetItem"]')
+    const form=$('#sheet form'),fields=form.elements
+    fields.name.value='Water'
+    fields.account.value=bank.id
+    fields.account.onchange()
+    fields.repeat.value='monthly'
+    fields.amount.value='50'
+    fields.category.value='Bills'
+    await submitForm(form)
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    await click('.payday [data-act="commitments"]')
+    await click('#sheet [data-act="showBill"]')
+    assert.equal($('#bookBill').elements.match.value,existing.id)
+    await submitForm($('#bookBill'))
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(data.transactions.length,1)
+    assert.equal(balance(data,bank),950)
+    assert.equal(data.budget.items[0].payments[0].tx,existing.id)
+    assert.ok(data.budget.items[0].due>today)
+  }
 })

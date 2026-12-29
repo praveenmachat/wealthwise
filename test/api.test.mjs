@@ -292,3 +292,27 @@ test('payday preferences and bills survive a fresh read without posting transact
   assert.deepEqual(latest.data.transactions,[])
   assert.deepEqual(await (await read(cookie)).json(),latest)
 })
+
+test('encrypted backups require the same account, confirmation and current revision',async t=>{
+  const cookie=await setup(t)
+  const {default:backup,readArchive}=await import('../netlify/functions/backup.mjs')
+  const call=input=>backup(new Request(origin+'/api/backup',{method:'POST',headers:{Cookie:cookie,Origin:origin,
+    'Content-Type':'application/json','X-WealthWise-Account':ownerId()},body:JSON.stringify(input)}))
+  const first=await result(await write(cookie,1,create))
+  const {archive}=await (await call({action:'download'})).json()
+  assert.ok(archive.startsWith('WW1.'))
+  assert.ok(!archive.includes(asset.name)&&!archive.includes(email))
+  assert.throws(()=>readArchive('another-account',archive))
+  assert.equal((await call({action:'preview',archive:archive.slice(0,-10)})).status,400)
+  const preview=await (await call({action:'preview',archive})).json()
+  assert.equal(preview.assets,1)
+  assert.equal(preview.transactions,0)
+  const next=await result(await write(cookie,first.revision,{op:'transaction',item:purchase}))
+  const restore={action:'restore',archive,revision:next.revision}
+  assert.equal((await call(restore)).status,400)
+  assert.equal((await call({...restore,confirm:true,revision:first.revision})).status,409)
+  assert.equal((await call({...restore,confirm:true})).status,200)
+  const restored=await result(await read(cookie))
+  assert.deepEqual(restored.data,first.data)
+  assert.ok(restored.revision>next.revision)
+})

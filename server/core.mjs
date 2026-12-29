@@ -6,11 +6,10 @@ export const env=k=>globalThis.Netlify?.env?.get(k)||process.env[k];
 export function required(k){const v=env(k);if(!v)throw Object.assign(new Error('This service is not configured yet. Please contact the app owner.'),{status:503});return v;}
 export const json=(data,status=200,headers={})=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 // The only workspace fields a browser may receive. Optional lists are omitted when empty.
-export const ledgerView=({assets,transactions,reviews,budget,preferredCurrency,masters=[],assetCategories=[],transactionCategories=[]})=>({assets,transactions,reviews,
- ...(budget?{budget}:{}),...(preferredCurrency?{preferredCurrency}:{}),...(masters.length?{masters}:{}),...(assetCategories.length?{assetCategories}:{}),...(transactionCategories.length?{transactionCategories}:{})});
+export const ledgerView=({assets,transactions,reviews,budget,journal,preferredCurrency,masters=[],assetCategories=[],transactionCategories=[]})=>({assets,transactions,reviews,
+ ...(journal?.length?{journal}:{}),...(budget?{budget}:{}),...(preferredCurrency?{preferredCurrency}:{}),...(masters.length?{masters}:{}),...(assetCategories.length?{assetCategories}:{}),...(transactionCategories.length?{transactionCategories}:{})});
 export function error(message,status=400){return Object.assign(new Error(message),{status});}
-export async function body(req){
- const maximum=32_768;
+export async function body(req,maximum=32_768){
  if(Number(req.headers.get('content-length'))>maximum)throw error('The upload is too large.',413);
  if(!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))throw error('Send a JSON request.',415);
  const reader=req.body?.getReader();if(!reader)throw error('Request body is missing.');

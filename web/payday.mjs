@@ -1,4 +1,5 @@
-import {balance,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment,cardStatement} from './ledger.mjs'
+import {salaryDate} from './operations.mjs'
+import {balance,principalDue,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment,cardStatement,cardCycle} from './ledger.mjs'
 
 export function nextSip(p,date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())){
   if(p.status!=='Active')return null
@@ -52,7 +53,7 @@ function scheduledPayments(data,today,through,emit,notes,splitDates=false){
           const cumulative=[0]
           let value=a.value
           for(let j=0;j<dueCount&&value>0;j++){
-            const projected={...a,value,emi:{...e,left:left-j}}
+            const projected={...a,value,emi:{...e,left:left-j,...(j?{partDue:null,interestDue:null}:{})}}
             const amount=installment(projected)
             cumulative.push(cumulative.at(-1)+cents(amount))
             // If the payment only covers interest, reserve its cash amount
@@ -61,11 +62,18 @@ function scheduledPayments(data,today,through,emit,notes,splitDates=false){
           }
           monthly('EMIs',a,e.due,e.day,cumulative.length-1,n=>cumulative[n])
         }else{
-          const count=Math.min(dueCount,Math.ceil(remaining/regular))
-          monthly('EMIs',a,e.due,e.day,count,n=>n===left?remaining:Math.min(remaining,n*regular))
+          const first=cents(installment(a))
+          const count=Math.min(dueCount,1+Math.ceil(Math.max(0,remaining-first)/regular))
+          monthly('EMIs',a,e.due,e.day,count,n=>!n?0:n===left?remaining:Math.min(remaining,first+(n-1)*regular))
         }
       }else if(a.agreement?.due&&a.agreement.due<=through){
-        emit('Borrowed',a,a.agreement.due,cents(a.value))
+        const g=a.agreement
+        if(g.instalment){
+          const regular=cents(g.instalment),first=cents(principalDue(a)),remaining=cents(a.value)
+          const day=Number(g.firstDue.slice(-2))
+          const count=Math.min(occurrences(g.due,through,day),1+Math.ceil((remaining-first)/regular))
+          monthly('Borrowed',a,g.due,day,count,n=>n?Math.min(remaining,first+(n-1)*regular):0)
+        }else emit('Borrowed',a,g.due,cents(a.value))
       }else if(!a.agreement&&!e)notes?.add('Add payments for loans without schedules under Other commitments.')
     }
     if(a.kind==='Fund'){
@@ -84,7 +92,7 @@ function scheduledPayments(data,today,through,emit,notes,splitDates=false){
     }
   }
   for(const item of data.budget?.items||[]){
-    if(item.paid||!item.due||item.due>through)continue
+    if(item.type==='income'||item.paid||!item.due||item.due>through)continue
     if(item.repeat==='monthly'){
       monthly('Other',item,item.due,item.day,occurrences(item.due,through,item.day),n=>cents(item.amount)*n)
     }else emit('Other',item,item.due,cents(item.amount))
@@ -120,9 +128,9 @@ export function upcomingPayments(data,code,today,fx=null){
   const posted={...data,transactions:data.transactions.filter(t=>t.date<=today)}
   for(const a of data.assets){
     if(a.kind!=='Credit card')continue
-    const debt=Math.max(0,cents(balance(posted,a)))
+    const debt=Math.max(0,cents(balance(posted,a,today)))
     const statement=cardStatement(data,a,today)
-    if(statement){
+    if(statement?.remaining>0){
       const due=cents(statement.remaining)
       if(due>0){
         const details={minimumRemaining:statement.minimumRemaining,statement:true}
@@ -133,20 +141,15 @@ export function upcomingPayments(data,code,today,fx=null){
     }else{
       // A configured billing/payment day is only a projected date until the
       // user enters the actual statement and its due date.
-      const day=a.info?.payment
-      let due=null
-      if(Number.isInteger(day)&&day>=1&&day<=31){
-        due=monthlyDate(today,day,0)
-        if(due<today)due=monthlyDate(today,day,1)
-      }
-      add('Cards',a,due,debt,1,null,{balanceKind:'unknown',estimated:!!due})
+      const {date,due}=cardCycle(a,today)
+      add('Cards',a,due,debt,1,null,{balanceKind:date||due||!statement?'unknown':'other',estimated:!!due,billingDate:date})
     }
   }
   return {through,rows:rows.sort(byDate),cards:cards.sort(byDate),missing:[...missing],total:total===null?null:total/100}
 }
 
 export function projectPayday(data,code,today,fx=null){
-  const budget=data.budget||{},date=budget.date
+  const budget=data.budget||{},date=salaryDate(budget,today,monthlyDate)
   const days=date&&date>today?(Date.parse(date)-Date.parse(today))/dayMs:0
   // Without a future salary date only show a clearly labelled 7-day calendar.
   const through=isoAfter(today,(days||7)-1)
@@ -174,13 +177,13 @@ export function projectPayday(data,code,today,fx=null){
   for(const a of data.assets){
     if(a.kind==='Bank'||a.kind==='Cash'){
       if(a.inactive||selected&&!selected.has(a.id))continue
-      const amount=balance(posted,a)
+      const amount=balance(posted,a,today)
       liquid+=convert(cents(amount),a.currency)??0
       included.add(a.id)
       wallets.push({id:a.id,name:a.name,currency:a.currency,amount})
     }
     if(a.kind==='Credit card'){
-      const debt=cents(balance(posted,a))
+      const debt=cents(balance(posted,a,today))
       if(!a.inactive||debt>0)included.add(a.id)
       // Reserve the full positive amount owed once, regardless of statement
       // date. Display real statement context without counting it a second time.
@@ -200,7 +203,7 @@ export function projectPayday(data,code,today,fx=null){
   for(const t of posted.transactions){
     if(t.date!==today||cashFlowType(t)!=='expense')continue
     if(!t.assetId)notes.add('Some expenses today have no account link. They do not reduce this budget.')
-    if(included.has(t.assetId))spent+=convert(cents(t.amount),t.currency)??0
+    if(included.has(t.assetId))spent+=convert(cents(t.type==='refund'?-t.amount:t.amount),t.currency)??0
   }
   if(data.transactions.some(t=>t.date>today&&t.date<=through&&included.has(t.assetId)&&['investment','expense','lend','repay'].includes(t.type)))
     notes.add('Future ledger entries are excluded. Reserve upcoming payments once in the schedule or commitments.')

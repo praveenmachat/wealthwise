@@ -178,6 +178,9 @@ export function parseAlert(text, { today = iso(new Date()), currency = 'AED', so
     credit !== debit ? (credit ? 'income' : 'expense') : total && !credit ? 'expense' : null
   if(paymentHint) warnings.push('Possible credit card repayment. Review as a bank-to-card payment, not income or spending.')
   if (!type) warnings.push('Choose income or expense.')
+  const atm=type==='expense'&&/\b(?:withdrawn|withdrawal)\b/i.test(flat)&&/\b(?:ATM|cash)\b/i.test(flat)&&!/\b(?:fee|fees|charges?)\b/i.test(flat)
+  if(atm)warnings.push('Cash withdrawal. Choose Transfer to move funds into your cash account.')
+  if(type==='income'&&/\b(?:refund(?:ed)?|reversal|reversed|chargeback)\b/i.test(flat))warnings.push('Choose Refund to original purchase to reduce spending.')
   if (/\b(?:transfers?|transferred|neft|imps|rtgs|remittance|repayment|withdrawn|withdrawal|atm|loan|cash advance|reversal|reversed|cashback|card (?:bill|payment)|(?:to|towards|into) (?:\w+ ){0,4}card|payment towards|wallet top[- ]?up|fixed deposit|term deposit|mutual fund|investment|own account|self|recurring deposit|emi|sent .{1,32} from)\b/i.test(flat)
     || (credit && /\bcredit card\b/i.test(flat) && !/\brefund/i.test(flat)))
     warnings.push('Check for a transfer or repayment before counting this as income or spending.')
@@ -199,5 +202,30 @@ export function parseAlert(text, { today = iso(new Date()), currency = 'AED', so
     : /\binterest\b/i.test(flat) ? 'Interest' : /\bbusiness\b/i.test(flat) ? 'Business' : 'Other income'
   else if (type === 'expense') category = categories.find(([, regex]) => regex.test((name || flat).toLowerCase()))?.[0] || category
   const title = paymentHint?'Credit card payment':category === 'Salary' ? 'Salary' : name || (type ? category : 'Transaction')
-  return { type, amount, currency: code, date, title, category, confidence: warnings.length ? 'review' : 'high', warnings, balance, last4, ...(paymentHint||{}) }
+  const reference=flat.match(/\b(?:transaction id|txn id|utr|ref(?:erence)?(?: no\.?)?)\s*[:#-]?\s*([A-Z0-9_-]{5,40})\b/i)?.[1]
+  return { ...(atm?{atm:true}:{}), ...(reference&&/\d/.test(reference)?{reference}:{}), type, amount, currency: code, date, title, category, confidence: warnings.length ? 'review' : 'high', warnings, balance, last4, ...(paymentHint||{}) }
+}
+
+// Read only labelled card statement fields. No raw email text or attachments
+// enter the ledger. A statement is always reviewed, never posted as spending.
+export function parseCardStatement(text,today){
+  const raw=String(text||'').slice(0,16000).replace(/\s+/g,' ')
+  if(!/\bcredit\s+card\b/i.test(raw)||!/\b(?:statement|bill)\b/i.test(raw)||
+      /\b(?:otp|one[- ]time|passcode|verification code|security code|cvv|declined|rejected|failed)\b/i.test(raw))return null
+  function readDate(label){
+    const m=raw.match(label)
+    const part=m&&raw.slice(m.index+m[0].length).trimStart().slice(0,28)
+    const hit=part&&new RegExp(datePattern.source,'i').exec(part)
+    return hit?.index===0?dateFromMatch(hit):null
+  }
+  const date=readDate(/\b(?:statement (?:issue )?date|billing date|bill date|statement dated|statement generated on)\b[\s:=-]*/i)
+  const due=readDate(/\b(?:(?:payment )?due date|payment due on|pay by|due on)\b[\s:=-]*/i)
+  const billed=raw.match(new RegExp('\\b(?:total (?:amount )?(?:due|payable)|statement (?:balance|amount)|total payment due|total outstanding)\\b\\s*(?:is\\s*)?[:=]?\\s*('+unit+')\\s*('+number+')(?![.,]\\d|\\d)','i'))
+  const min=raw.match(new RegExp('\\bminimum (?:amount |payment )?due\\b\\s*(?:is\\s*)?[:=]?\\s*('+unit+')\\s*('+number+')(?![.,]\\d|\\d)','i'))
+  const amount=billed&&readAmount(billed[2]),currency=billed&&currencyCode(billed[1])
+  if(!date||date>today||!due||due<date||!currency||amount==null)return null
+  const minimum=min&&currencyCode(min[1])===currency?readAmount(min[2]):null
+  const last4=referenceLast4(raw,creditCardRefPattern)||referenceLast4(raw,cardRefPattern)
+  return {title:'Credit card statement',cardBill:true,confidence:'review',date,due,amount,currency,last4,
+    minimum:minimum<=amount?minimum:null,warnings:['Verify the statement amount and due date against your bank.']}
 }
