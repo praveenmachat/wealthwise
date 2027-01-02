@@ -1,3 +1,5 @@
+import {tradeForms} from './trade-ui.mjs'
+import {tradeMatches} from './trades.mjs'
 import {openFeature,sendReminder} from './feature-ui.mjs'
 import {candidates,suggestCategory,billFor} from './operations.mjs'
 import {movementForms} from './movement-ui.mjs'
@@ -226,6 +228,12 @@ async function save(action){
   Object.assign(s,row)
   if(s.assetCategory&&s.assetQuery)s.assetQuery=''
   if(['invest','moveSips','transfer','refund','finance','cardPayment'].includes(action.op))s.detailFilter=null
+  if(action.op==='importTrades'){
+    const latest=s.data.transactions.filter(t=>t.trade?.batch===action.id).map(t=>t.date).sort().at(-1)
+    if(latest)s.month=latest.slice(0,7)
+    s.detailFilter=null;s.filter='';s.q='';s.category=''
+    if(!s.fx)s.currency=action.currency
+  }
   if(action.op==='invest'||action.op==='moveSips'){
     if(action.date)s.month=action.date.slice(0,7)
     s.filter=action.type||'investment';s.category='';s.q=''
@@ -262,6 +270,7 @@ async function save(action){
     const expense=action.payment.existing?'linked':'recorded'
     return notify(action.op==='emi'?'EMI confirmed · expense '+expense+' · loan updated.':'EMI expense '+expense+' · loan unchanged.')
   }
+  if(action.op==='importTrades')return notify(action.rows.length+(action.rows.length===1?' trade':' trades')+' saved. Holdings and settlement account updated.')
   if(action.op==='editEmi')return notify('EMI payment corrected. Bank balance and loan updated.')
   if(action.op==='reverseEmi')return notify('Payment reversed. Previous loan balance and schedule restored.')
   if(action.op==='cardPayment')return notify(action.matchId?'Existing card payment matched · no duplicate transfer.':action.editId?'Card payment corrected · balances updated.':'Card payment recorded · balances updated.')
@@ -288,6 +297,7 @@ const erase=(act,key,title)=>`<button type="button" data-act="${act}" data-id="$
 const cardMoney=(n,a)=>a.currency+' '+money(n,a.currency)
 const isPayingAccount=a=>a&&['Bank','Cash'].includes(a.kind)&&!a.inactive
 const getAsset=key=>s.data.assets.find(a=>a.id===key)
+const trades=tradeForms({s,modal,select,input,btn,id,save})
 const {transferForm,refundForm,financeMatches,checkDraft}=movementForms({s,modal,select,input,btn,amount,id,save,getAsset,erase,cardPaymentForm})
 function cardPair(key){
   const t=s.data.transactions.find(t=>t.id===key||t.transferId===key)
@@ -999,6 +1009,8 @@ function entryForm(t={},review=false){
   else if(t.assetId&&!account)warnings.push('The linked account is unavailable. Check the currency and select an active account.')
   const cardDuplicate=cardPaymentDuplicateMatches(s.data,{...t,date,assetId:account||null}).length>0
   if(cardDuplicate)warnings.push('This may duplicate a recorded card repayment. Match the credit card payment instead of recording it again.')
+  if(!editing&&t.source&&tradeMatches(s.data,{...t,date,assetId:account||null}).length)
+    warnings.push('Possible share settlement already recorded. '+(review?'Match the existing transaction if it is the same payment.':'Cancel if this is the same bank payment.'))
   const matchCardPossible=!!t.source&&!!t.amount&&(!account||(['Bank','Cash'].includes(getAsset(account)?.kind)&&kind==='expense')||(getAsset(account)?.kind==='Credit card'&&kind==='income'))
   const itemType=t.type||(!t.source?'expense':'')
   const movementTypes=!editing&&!review&&!t.source?[]:kind==='income'?['transfer','borrow','collect']:['transfer','lend','repay']
@@ -1098,6 +1110,7 @@ function entryForm(t={},review=false){
   form.dataset.category=form.elements.category.value
 }
 function parseText(value,source){
+  if(source==='sms'&&trades.read(value,source,true))return
   const bill=parseCardStatement(value,today())
   if(bill)return reviewCardBill(bill)
   const draft=parseAlert(value,{source,today:today(),currency:s.currency})
@@ -1105,7 +1118,7 @@ function parseText(value,source){
   entryForm({...draft,source,sipCandidate:sipHint({...draft,description:value})})
 }
 function smsForm(){
-  modal('Paste SMS',`<form><label>Bank or credit card message<textarea name="message" id="smsText" autocomplete="off" spellcheck="false" rows="6" required maxlength="16000" placeholder="Paste one completed transaction here"></textarea></label>
+  modal('Paste SMS',`<form><label>Bank, credit card or broker message<textarea name="message" id="smsText" autocomplete="off" spellcheck="false" rows="6" required maxlength="16000" placeholder="Paste one completed transaction here"></textarea></label>
     <small>The original message stays on this device. Do not paste a PIN or verification code.</small>
     ${navigator.clipboard?.readText?btn('Paste from clipboard','pasteSms','secondary'):''}
     ${btn('Review transaction')}</form>`,f=>parseText(f.message,'sms'))
@@ -1190,7 +1203,11 @@ async function scan(file){
   const serial=modalSerial
   const progress=$('#progress')
   const text=await readImage(file,p=>progress.textContent='Reading image… '+Math.round(p*100)+'%')
-  if(sheet.open&&modalSerial===serial){if(s.tab==='assets')reviewAssets(text);else parseText(text,'image')}
+  if(sheet.open&&modalSerial===serial){
+    if(trades.read(text,'image',!$('#drop')?.dataset.trades))return
+    if(s.tab==='assets')reviewAssets(text)
+    else parseText(text,'image')
+  }
 }
 function gmailForm(){
   const m=s.mail||{}
@@ -1382,7 +1399,7 @@ async function click(b){
     }
     case 'reverseInvestment':{
       const t=s.data.transactions.find(x=>x.id===key)
-      if(confirm(t?.correction?.original?'Restore the original bank entry and undo the investment changes?':'Reverse this transaction and restore the previous holding and schedule?'))await save({op:'reverseInvestment',id:key})
+      if(confirm(t?.trade?.combined?'Reverse every trade matched to this combined payment and restore the original bank entry?':t?.correction?.original?'Restore the original bank entry and undo the investment changes?':'Reverse this transaction and restore the previous holding and schedule?'))await save({op:'reverseInvestment',id:key})
       break
     }
     case 'sip':sipForm(s.data.assets.find(a=>a.id===key),Number(b.dataset.plan));break
@@ -1399,6 +1416,8 @@ async function click(b){
     case 'removeTransaction':case 'removeAsset':case 'dismiss':
       if(confirm(act==='removeAsset'?'Delete this unused asset?':act==='dismiss'?'Dismiss this alert without saving?':'Delete this transaction and reverse its balance change?'))await save({op:act,id:key})
       break
+    case 'trades':trades.start();break
+    case 'manualTrade':trades.manual();break
     case 'sms':smsForm();break
     case 'pasteSms':await pasteSms();break
     case 'image':imageForm();break
@@ -1790,8 +1809,10 @@ function investmentDetails(t){
     ${t.type==='redemption'?'<p>Realised gain / loss · '+(t.cost==null?'Cost not supplied':money(t.amount-t.cost,t.currency))+'</p>':''}
     ${t.grams?'<small>'+esc(t.grams)+' g</small>':''}
     ${t.quantity?'<small>'+esc(t.quantity)+' shares · Brokerage included '+money(t.brokerage||0,t.currency)+'</small>':''}
-    ${t.holdingId?(t.correction&&asset?.lastTrade===t.id?
-      '<button class="secondary" type="button" data-act="editInvestment" data-id="'+esc(t.id)+'">Edit transaction</button>'+erase('reverseInvestment',t.id,'Reverse transaction'):
+    ${t.trade?'<small>Traded '+esc(t.trade.date)+' · '+esc(t.trade.symbol)+' @ '+esc(t.trade.rate)+' '+esc(t.currency)+' · '+esc([t.trade.broker,t.trade.exchange,t.trade.reference].filter(Boolean).join(' · '))+'</small>':''}
+    ${t.trade?.alreadyHeld?'<small>Payment only · Shares were already included in this holding.</small>':''}
+    ${t.trade?.combined?'<small>This trade shares one bank payment. Reverse the group together to correct it.</small>'+erase('reverseInvestment',t.id,'Reverse combined settlement'):t.holdingId?(t.correction&&asset?.lastTrade===t.id?
+      t.trade?.alreadyHeld?erase('reverseInvestment',t.id,'Reverse payment'):'<button class="secondary" type="button" data-act="editInvestment" data-id="'+esc(t.id)+'">Edit transaction</button>'+erase('reverseInvestment',t.id,'Reverse transaction'):
       '<small>'+(t.correction?'Correct newer transactions for this holding first.':'This historical entry has no saved prior balance. Reconcile against the original statement.')+'</small>'):''}
     ${t.reclassified&&!t.holdingId?erase('undoSip',t.id,'Restore original expense'):''}
     ${btn('Close','close','secondary')}</div>`)

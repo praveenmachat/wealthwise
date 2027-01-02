@@ -444,6 +444,36 @@ test('dialog focus, EMI, credit card payments and Gmail reconciliation work with
     assert.ok(data.budget.items[0].due>today)
   }
 
+  await t.test('review broker SMS, select a snapshot and confirm the batch in one save',async()=>{
+    const a={id:id(),name:'Example',kind:'Stocks',currency:'AED',value:200,holding:{symbol:'DEMO',quantity:10,averageCost:20,price:20}}
+    data={...emptyState(),assets:[bank,card,a]}
+    const before=revision
+    await click('[data-act="refresh"]')
+    await click('nav [data-tab="flow"]')
+    await click('[data-act="trades"]')
+    const form=$('#sheet form')
+    form.elements.message.value='Bought 2 DEMO @ AED 50 on 15-05-2025\nBought 6 NEW @ AED 10.25 on 15-05-2025'
+    await submitForm(form)
+    assert.equal($('#heading').textContent,'Review trades',$('#error')?.textContent)
+    const draft=$('#tradeRows')
+    assert.equal(draft.elements.account.value,bank.id)
+    assert.equal(draft.elements.holding0.value,a.id)
+    assert.equal(draft.elements.holding1.value,'new')
+    draft.elements.effect0.value='included'
+    await submitForm(draft)
+    assert.equal($('#heading').textContent,'Confirm trades',$('#error')?.textContent)
+    assert.match($('#cashChange').textContent,/838.50/)
+    assert.equal(revision,before)
+    await submitForm($('#tradeReview'))
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(revision,before+1)
+    assert.equal(data.transactions.length,2)
+    assert.equal(data.assets.find(x=>x.id===a.id).holding.quantity,10)
+    assert.equal(data.assets.find(x=>x.holding?.symbol==='NEW').holding.quantity,6)
+    assert.equal(balance(data,bank),838.5)
+    assert.equal(JSON.stringify(data).includes('Bought 2 DEMO'),false)
+  })
+
   await t.test('asset category search expands matches and restores the last category per account',async()=>{
     const cash={id:id(),kind:'Cash',name:'Wallet',currency:'AED',value:0}
     data={...emptyState(),assets:[bank,card,cash]}

@@ -107,7 +107,9 @@ export function reverseTrade(data,t){
   let restored={...a}
   if(before.previous)restored.lastTrade=before.previous
   else delete restored.lastTrade
-  if(a.navHolding){
+  if(t.trade?.alreadyHeld){
+    // Only the bank payment and transaction link changed.
+  }else if(a.navHolding){
     const h=a.navHolding
     check(h.units===after.units&&h.schemeCode===before.scheme,'The fund units or scheme changed. Reconcile the holding before reversing.')
     restored.value=checkAmount(before.units*h.nav)

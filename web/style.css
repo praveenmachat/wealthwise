@@ -82,8 +82,9 @@ nav [aria-current],.tool:hover,nav button:hover{background:#eaf5ef;color:var(--g
 .quickEntry .secondary{min-height:48px;padding:8px 10px;gap:8px;white-space:nowrap}
 .quickEntry .symbol{width:30px;height:30px;border-radius:9px}
 @media(max-width:360px){.quickEntry .secondary{font-size:13px;padding-inline:7px;gap:6px}.quickEntry .symbol{width:24px;height:24px}}
-.imports{grid-template-columns:repeat(3,minmax(0,1fr))}
+.imports{grid-template-columns:repeat(4,minmax(0,1fr))}
 .imports .grow .compact{display:none}
+.imports .grow .detail{white-space:normal;overflow-wrap:anywhere}
 .imports button,.row{width:100%;justify-content:flex-start;text-align:left;gap:14px}
 .imports button{border-radius:17px;padding:20px 21px}
 .imports button:hover{border-color:#a7c9b9;transform:translateY(-1px)}
@@ -542,3 +543,31 @@ button.paymentRow:hover{background:#f5f9f6}
 #inside .commitment .line{row-gap:6px}
 #inside .commitment .line button{min-height:36px}
 @media(max-width:690px){.payday .cashGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.cashGrid>div{padding:10px}.payday .planTools{gap:4px 16px}}
+
+/* Trade review uses the same sheet and controls as the bank and asset editors. */
+.tradeRow{display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr);margin:0;border:1px solid #d5e0d9;border-radius:15px;padding:12px 14px}
+.tradeRow legend{font-weight:800;padding:0 6px;color:var(--green)}
+.tradeRow .entryOptions summary{min-height:32px;line-height:32px}
+.tradeRow .rowHint:empty{display:none}
+.tradeRow .tradeAmount,.tradeLine strong{color:var(--ink);font-size:15px}
+.tradeLine,.tradeSummary{display:grid;gap:5px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.tradeLine{padding-bottom:13px;border-bottom:1px solid var(--border)}
+.tradeLine label{margin-top:6px}
+.tradeLine .line{flex-wrap:wrap;gap:2px 8px}
+.tradeSummary{background:#eaf5ef;padding:16px;border-radius:14px;color:var(--ink)}
+.tradeSummary strong{font-size:21px;font-weight:800;letter-spacing:-.03em}
+.tradeSummary small,.tradeRow small{color:#48625b}
+#tradeReview .warn,#tradeRows .warn{margin:0}
+#tradeRows label,#tradeReview label{overflow-wrap:anywhere}
+#tradeRows input[type="date"]{max-width:100%}
+@media(max-width:1090px){.imports button{padding:14px 10px;gap:9px}.imports button>svg{display:none}}
+@media(max-width:690px){
+ .imports{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .imports button{flex-direction:row;justify-content:flex-start;align-items:center;padding:11px 10px;text-align:left}
+ .imports .symbol{width:34px;height:34px;flex:none}
+ .imports .grow{text-align:left;white-space:normal}
+ .imports .grow b{white-space:normal;overflow-wrap:normal}
+ .title>.line:has([data-act="trades"]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .title>.line [data-act="trades"]{grid-column:1/-1;grid-row:2}
+}
+@media(max-width:375px){.imports button{gap:6px;padding-inline:7px}.tradeRow{padding:10px}}

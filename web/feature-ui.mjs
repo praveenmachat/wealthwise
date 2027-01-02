@@ -115,7 +115,8 @@ export function openFeature(b,ui){
       const t=find(d.reviews,key),matches=candidates(d,t)
       const wallets=accounts(['Bank','Cash','Credit card'],t.currency)
       modal('Match existing payment',`<form><b>${esc(txLabel(t))}</b>
-        ${select('id','Existing transaction',matches.map(x=>[x.id,txLabel(x)]))}
+        ${select('id','Existing transaction',matches.map(x=>[x.id,x.trade&&t.amount!==x.amount?
+          'Combined trades · '+x.date+' · '+label(t.amount,x.currency)+' · '+(find(d.assets,x.assetId)?.name||''):txLabel(x)]))}
         ${select('account','Account for unlinked entries',[['','Use linked account'],...accountOptions(wallets)],t.assetId)}
         <small>Matches the alert without creating a transaction. An unlinked entry will affect its selected account once.</small>
         ${btn('Match and clear alert')}</form>`,f=>{

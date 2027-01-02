@@ -1,3 +1,4 @@
+import {importTrades,tradeMatches,reverseCombined} from './trades.mjs'
 import {routine,auditChange,billFor} from './operations.mjs'
 import {refundChange,transferChange,reusePayment,linkedMoneyMatches} from './movements.mjs'
 import {profileType,positionFields,stockTrade,corporateAction,tradeState,reverseTrade} from './positions.mjs'
@@ -144,6 +145,7 @@ export function warningsFor(data, item, reportedBalance = null) {
     && t.currency === item.currency && t.amount === item.amount)) {
     warnings.push('A similar transaction already exists. Check for a duplicate before saving.')
   }
+  if(tradeMatches(data,item).length)warnings.push('This may be a share settlement already recorded. Match the alert or cancel if it is the same bank movement.')
   if (emiDuplicateMatches(data,item).length) {
     warnings.push('This may duplicate an already recorded EMI payment. Reuse or dismiss it unless this is a separate debit.')
   }
@@ -622,6 +624,7 @@ function standard(data, action) {
     const next={...a,...terms,...details,value:action.value,renewals:[...(a.renewals||[]),record]}
     return {...data,assets:data.assets.map(x=>x===a?next:x)}
   }
+  if(action?.op==='importTrades')return importTrades(data,action,{fields,uuid,label,currency,validDate,today:dubaiToday(),assetRecord,invest})
   if(action?.op==='stockAction'){
     fields(action,['op','id','date','event','quantity'])
     return corporateAction(data,action,dubaiToday())
@@ -630,12 +633,24 @@ function standard(data, action) {
     const edit=action.op==='editInvestment'
     fields(action,edit?['op','id','replacement']:['op','id'])
     const t=data.transactions.find(t=>t.id===uuid(action.id)&&t.holdingId&&['investment','redemption'].includes(t.type))
+    check(!edit||!t?.trade?.alreadyHeld,'Reverse this payment and import the corrected trade.')
+    if(t?.trade?.combined){
+      check(!edit,'Reverse the combined settlement before changing a trade.')
+      return reverseCombined(data,t)
+    }
     const base=reverseTrade(data,t)
     if(!edit)return base
     const f=action.replacement
     check(f&&f.op==='invest'&&f.id===t.id&&f.holding===t.holdingId&&f.type===t.type&&!f.review&&
       (f.plan??null)===(t.plan??null)&&!!f.existing===!!t.correction.original,'Check the replacement transaction.')
-    return invest(base,{...f,source:t.source})
+    const next=invest(base,{...f,source:t.source})
+    if(t.trade){
+      const updated=next.transactions.find(x=>x.id===t.id)
+      const gross=updated.amount+(updated.type==='redemption'?1:-1)*(updated.brokerage||0)
+      updated.trade={...t.trade,date:t.date===updated.date?t.trade.date:updated.date,
+        rate:Math.round(gross/updated.quantity*1e6)/1e6}
+    }
+    return next
   }
   if(action?.op==='invest')return invest(data,action)
   if(action?.op==='undoSip'){
@@ -1333,7 +1348,7 @@ function reclassify(data,f){
   check(!ids.size,'Refresh before moving these payments.')
   return {...data,transactions}
 }
-function invest(data,f){
+function invest(data,f,trade=null){
   fields(f,['op','id','type','account','holding','date','amount','cost','title','source','review','existing','plan','due','value','units','distinct','pending','quantity','brokerage','grams'])
   const id=uuid(f.id),holding=uuid(f.holding),sale=f.type==='redemption'
   check(sale||f.type==='investment','Select an investment or redemption.')
@@ -1351,7 +1366,7 @@ function invest(data,f){
     check(!old,'Payment already recorded.')
     const similar=data.transactions.filter(t=>t.assetId===account.id&&t.currency===a.currency&&t.amount===f.amount&&t.date===f.date&&
       (sale?['income','redemption']:['expense','investment']).includes(t.type))
-    check(!similar.some(t=>t.holdingId===holding&&t.type===f.type),'Already recorded for this holding, account, date and amount.')
+    check(!similar.some(t=>t.holdingId===holding&&t.type===f.type&&!(trade?.reference&&t.trade?.reference&&trade.reference!==t.trade.reference)),'Already recorded for this holding, account, date and amount.')
     check(!similar.length||f.distinct===true,'A matching debit or credit exists. Reuse it or confirm a separate transaction.')
   }
   const review=f.review?data.reviews.find(r=>r.id===uuid(f.review)):null
@@ -1361,6 +1376,7 @@ function invest(data,f){
   check(['manual','image','sms','gmail'].includes(source),'Invalid source.')
   const item={...old,id,type:f.type,holdingId:a.id,assetId:account.id,currency:a.currency,date:f.date,amount:f.amount,source,
     title:old?.title||label(f.title||a.name,'description'),category:isSip(a)?'SIP':a.kind==='Fund'?'Lump sum':a.kind}
+  if(trade)item.trade=trade
   if(old&&old.type!==f.type)item.previousCategory=old.category
   if(sale&&f.cost!=null){check(cents(f.cost)>=0,'Enter the cost of the portion sold.');item.cost=f.cost}
   let next=data
@@ -1380,7 +1396,14 @@ function invest(data,f){
     item.grams=f.grams
     next={...data,assets:data.assets.map(x=>x===a?{...a,position:{...a.position,grams},value}:x)}
   }else if(a.kind==='Stocks'){
-    const stock=stockTrade(a,item,f)
+    // For a position already reflected in a holdings snapshot, book only
+    // the settlement. Keep the original price, quantity and average cost.
+    let stock
+    if(trade?.alreadyHeld){
+      item.quantity=f.quantity
+      if(f.brokerage)item.brokerage=f.brokerage
+      stock={...a}
+    }else stock=stockTrade(a,item,f)
     next={...data,assets:data.assets.map(x=>x===a?stock:x)}
   }else{
     let value=f.value,navHolding=a.navHolding

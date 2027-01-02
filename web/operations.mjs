@@ -1,3 +1,4 @@
+import {tradeMatches} from './trades.mjs'
 import {linkedMoneyMatches} from './movements.mjs'
 // Extra bookkeeping around imports and scheduled entries. All actions run on
 // both the browser's preview and the authenticated, revision-checked ledger.
@@ -13,7 +14,7 @@ export function candidates(d,item){
   // clear the alert without posting anything. Card repayment has its own flow.
   const cards=new Set(d.assets.filter(a=>a.kind==='Credit card').map(a=>a.id))
   const payments=new Set(d.transactions.filter(t=>t.type==='transferIn'&&cards.has(t.assetId)).map(t=>t.transferId))
-  return regular.concat(linkedMoneyMatches(d,item).filter(t=>!t.transferId||!payments.has(t.transferId))).filter(t=>t.date<=today)
+  return regular.concat(tradeMatches(d,item),linkedMoneyMatches(d,item).filter(t=>!t.transferId||!payments.has(t.transferId))).filter(t=>t.date<=today)
 }
 export function suggestCategory(d,t){
   const norm=x=>x?.trim().toLowerCase().replace(/\s+/g,' ')

@@ -527,10 +527,11 @@ function imports(s){
   const cards=[
     ['sms','Paste SMS','Bank or credit card alert','Bank alert','mint'],
     ['image','Scan image','Paste or upload a receipt','Receipt','lilac'],
+    ['trades','Import trades','Screenshot, SMS or manual','Shares','mint'],
     ['mail','Gmail sync',detail,mode,problem?'peach':mail?.connected?'mint':'peach']
   ]
   return `<div class="imports">${cards.map(([a,title,sub,short,color])=>
-    `<button class="card" data-act="${a}"><span class="symbol ${color}">${i(a,22)}</span><span class="grow"><b>${title}</b><small class="detail">${sub}</small><small class="compact">${short}</small></span>${i('right',18)}</button>`
+    `<button class="card" data-act="${a}"><span class="symbol ${color}">${i(a==='trades'?'chart':a,22)}</span><span class="grow"><b>${title}</b><small class="detail">${sub}</small><small class="compact">${short}</small></span>${i('right',18)}</button>`
   ).join('')}</div>`
 }
 export const transactions=s=>s.data.transactions.filter(x=>x.date.startsWith(s.month)&&(s.fx||x.currency===s.currency)).sort((a,b)=>b.date.localeCompare(a.date))
@@ -572,7 +573,7 @@ export function screen(s){
   return `<header><div class="wrap head">${brand}<nav aria-label="Main navigation">${nav.map(([id,title,short])=>`<button data-tab="${id}" ${here===id?'aria-current="page"':''}>${i(id)}<span class="wide">${title}</span><span class="mobile">${short}</span></button>`).join('')}</nav>
     <div class="line actions"><select aria-label="Currency" id="currency">${options(currencies,s.currency)}</select>${tool('refresh','Refresh')}${tool('mask',s.mask?'Show amounts':'Hide amounts',s.mask?'hidden':'eye')}<button type="button" aria-label="Help & user guide" title="Help & user guide" data-act="help" class="helpLaunch"><span aria-hidden="true">?</span><b>Help</b></button><button aria-label="Settings" title="Settings" data-act="profile" class="avatar" style="font-size:23px">⚙︎</button></div></div></header>
     <main class="wrap">${!s.fx&&[...s.data.assets,...s.data.transactions].some(x=>x.currency!==s.currency)?`<p class="warn" role="status">${s.loadingFx?"Loading exchange rates":"Rates unavailable. Refresh to retry"} · Only ${s.currency} records included.</p>`:""}<div class="title"><h1>${tab[1]}</h1><div class="line">
-    ${asset?'<button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${home?'':addButton(asset)}</div></div>
+    ${asset?'<button class="secondary" data-act="trades">'+i('chart',18)+'Import trades</button><button class="secondary" data-act="image">'+i('image',18)+'Scan asset</button>':`<div class="month">${tool('prev','Previous month','left')}<span>${monthName(s.month)}</span>${tool('next','Next month','right')}</div>`}${home?'':addButton(asset)}</div></div>
     ${home?overview(s,t,assets,fmt):asset?assetPage(s,t):
     `${quickEntry()}
     ${imports(s)}

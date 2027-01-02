@@ -543,3 +543,17 @@ test('generic later bank debit and card receipt matching an already booked repay
   assert.equal(ingest(data,conn,message('unrelated-debit',part('AED 500 debited from account ending 5678 on 18-DEC-2026.'))),'posted')
   assert.equal(balance(data,other),4500)
 })
+
+test('a verified later bank notice for combined stock purchases stays in review without a second debit',()=>{
+  const account={id:randomUUID(),name:'Example',kind:'Bank',last4:'1234',currency:'AED',value:1000}
+  const data=apply({...emptyState(),assets:[account]},{op:'importTrades',id:randomUUID(),
+    account:account.id,currency:'AED',source:'image',rows:['ONE','TWO'].map((symbol,i)=>({
+      id:randomUUID(),holding:randomUUID(),create:true,symbol,side:'buy',quantity:2,rate:i?150:100,date:'2026-12-18'
+    }))})
+  const receipt=message('stock-notice',part('AED 500 debited from account ending 1234 on 20-DEC-2026.'))
+  assert.equal(ingest(data,conn,receipt),'review')
+  assert.ok(data.reviews[0].warnings.some(w=>w.includes('share settlement')))
+  assert.equal(balance(data,account),500)
+  assert.equal(data.transactions.length,2)
+  assert.equal(ingest(data,conn,receipt),'skipped')
+})

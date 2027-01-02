@@ -316,3 +316,20 @@ test('encrypted backups require the same account, confirmation and current revis
   assert.deepEqual(restored.data,first.data)
   assert.ok(restored.revision>next.revision)
 })
+
+test('a trade report commits as a single revision and rejects stale retries and partial batches',async t=>{
+  const cookie=await setup(t)
+  const before=await result(await write(cookie,1,create))
+  const rows=['FIRST','SECOND'].map(symbol=>({id:randomUUID(),holding:randomUUID(),create:true,
+    symbol,side:'buy',quantity:2,rate:12.25,date:'2025-01-15'}))
+  const action={op:'importTrades',id:randomUUID(),source:'image',account:asset.id,currency:'AED',rows}
+  await result(await write(cookie,before.revision,{...action,rows:[rows[0],{...rows[1],quantity:0}]}),400)
+  assert.deepEqual(await result(await read(cookie)),before)
+  const saved=await result(await write(cookie,before.revision,action))
+  assert.equal(saved.revision,before.revision+1)
+  assert.equal(saved.data.transactions.length,2)
+  assert.equal(balance(saved.data,asset),51)
+  await result(await write(cookie,before.revision,action),409)
+  await result(await write(cookie,saved.revision,action),400)
+  assert.deepEqual(await result(await read(cookie)),saved)
+})
