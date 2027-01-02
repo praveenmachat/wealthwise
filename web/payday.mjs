@@ -1,5 +1,5 @@
 import {salaryDate} from './operations.mjs'
-import {balance,principalDue,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment,cardStatement,cardCycle} from './ledger.mjs'
+import {balance,principalDue,monthlyDate,cashFlowType,emiBalanceMode,emiOutstanding,installment,cardStatement,cardEstimate} from './ledger.mjs'
 
 export function nextSip(p,date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dubai'}).format(new Date())){
   if(p.status!=='Active')return null
@@ -141,8 +141,9 @@ export function upcomingPayments(data,code,today,fx=null){
     }else{
       // A configured billing/payment day is only a projected date until the
       // user enters the actual statement and its due date.
-      const {date,due}=cardCycle(a,today)
-      add('Cards',a,due,debt,1,null,{balanceKind:date||due||!statement?'unknown':'other',estimated:!!due,billingDate:date})
+      const {date,due,reason}=cardEstimate(a,today)
+      if(reason)add('Cards',a,null,debt,1,null,{balanceKind:'other',resolvedDue:due})
+      else add('Cards',a,due,debt,1,null,{balanceKind:date||due||!statement?'unknown':'other',estimated:!!due,billingDate:date})
     }
   }
   return {through,rows:rows.sort(byDate),cards:cards.sort(byDate),missing:[...missing],total:total===null?null:total/100}

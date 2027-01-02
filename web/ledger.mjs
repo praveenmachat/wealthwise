@@ -386,7 +386,7 @@ function assetRecord(data, input, details=false) {
   if(navHolding)check(kind==='Fund'&&code==='INR'&&(fundType||sips?.length),'Keep the tracked fund type and INR currency.')
   const remarks=input.remarks??old?.remarks
   if(!details&&old?.info?.number)check(old.info.number.endsWith(last4),'Update account number in Master Data first.')
-  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(emi?{emi}:{}), ...(kind==='Credit card'&&old?.kind===kind&&old.currency===code?{...(old.statement?{statement:old.statement}:{}),...(old.statements?{statements:old.statements}:{}),...(old.payingAccount?{payingAccount:old.payingAccount}:{})}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, ...positionFields(profileType(data,{kind,categoryId}),{...input,...deposit},old,dubaiToday()), last4, ...(debitLast4 ? {debitLast4} : {}) }
+  return { ...(old?.info&&old.kind===kind?{info:old.info,inactive:old.inactive}:{}), ...(categoryId?{categoryId}:{}), ...deposit, ...(navHolding?{navHolding}:{}), ...(remarks?{remarks:label(remarks,'remark',250)}:{}), ...(fundType?{fundType}:{}), ...(sips?{sips}:{}), ...(emi?{emi}:{}), ...(kind==='Credit card'&&old?.kind===kind&&old.currency===code?{...(old.statement?{statement:old.statement}:{}),...(old.statements?{statements:old.statements}:{}),...(old.reminderResolution?{reminderResolution:old.reminderResolution}:{}),...(old.payingAccount?{payingAccount:old.payingAccount}:{})}:{}), id, name: label(input.name, 'asset name'), kind, currency: code, value: old?.navHolding?old.value:input.value, ...positionFields(profileType(data,{kind,categoryId}),{...input,...deposit},old,dubaiToday()), last4, ...(debitLast4 ? {debitLast4} : {}) }
 }
 
 function transactionRecord(data, input) {
@@ -670,6 +670,7 @@ function standard(data, action) {
   if(action?.op==='removeFinance')return removeFinance(data,action)
   if(action?.op==='cardPayment')return saveCardPayment(data,action)
   if(action?.op==='removeCardPayment')return removeCardPayment(data,action)
+  if(action?.op==='cardReminder')return changeCardReminder(data,action)
   if(action?.op==='cardSettings')return cardSettings(data,action)
   if(action?.op==='preference'){
     fields(action,['op','currency'])
@@ -1063,6 +1064,7 @@ function accountDetails(d,f){
     item.value=add(cents(item.value),cents(f.current)-cents(balance(d,item)))/100
     cents(item.value)
   }
+  if(item.info?.billing!==info.billing||item.info?.payment!==info.payment)delete item.reminderResolution
   return {...d,assets:upsert(d.assets,{...item,info,inactive:f.inactive===true})}
 }
 // Credit-card settlement is a paired bank/cash debit and card credit. It is not
@@ -1177,6 +1179,48 @@ export function cardStatement(data,cardInput,today=dubaiToday()){
   return {...s,paid:paid/100,remaining,minimumRemaining,overdue:s.due<today&&remaining>0,
     minimumOverdue:s.due<today&&minimumRemaining!=null&&minimumRemaining>0}
 }
+// A reminder resolution is a customer's acknowledgement of one estimate.
+// It cannot settle a verified statement or change a transfer or balance.
+export function cardEstimate(card,today=dubaiToday()){
+  const {date,due}=cardCycle(card,today)
+  // Actual billing dates can shift slightly around weekends and holidays.
+  if(due&&card.statement?.due>=due)return {date:null,due:null,reason:null}
+  const saved=card.reminderResolution
+  const reason=saved?.date===date&&saved.due===due?saved.reason:null
+  return {date,due,reason}
+}
+export function cardReminder(data,cardInput,today=dubaiToday()){
+  const card=cardOf(data,cardInput)
+  if(!card)return null
+  const {date,due,reason}=cardEstimate(card,today)
+  if(!due||date>today||cardStatement(data,card,today)?.remaining>0)return null
+  if(!reason&&balance(data,card,today)<=0)return null
+  return {date,due,reason,
+    // Only collect evidence when the user opens the review. With no billing
+    // day, show payments since the previous payment day, including short months.
+    get payments(){
+      const previous=monthlyDate(due,card.info.payment,-1)
+      return cardTransferPairs(data,card.id).filter(({incoming})=>
+        incoming.date<=today&&(date?incoming.date>=date:incoming.date>previous))
+        .sort((a,b)=>b.incoming.date.localeCompare(a.incoming.date))
+    }
+  }
+}
+function changeCardReminder(data,f){
+  fields(f,['op','id','date','due','reason'])
+  const card=cardOf(data,uuid(f.id))
+  const current=cardReminder(data,card)
+  check(current&&current.date===f.date&&current.due===f.due,'This estimate has changed. Refresh and check the latest statement.')
+  const next={...card}
+  if(f.reason==='reopen'){
+    check(current.reason,'This reminder is already open.')
+    delete next.reminderResolution
+  }else{
+    check(!current.reason&&['paid','nothingDue'].includes(f.reason),'Choose an open reminder and a valid reason.')
+    next.reminderResolution={date:current.date,due:current.due,reason:f.reason}
+  }
+  return {...data,assets:upsert(data.assets,next)}
+}
 function cardSettings(data,f){
   fields(f,['op','id','account','statement','billing','payment','reviewId'])
   const card=cardOf(data,uuid(f.id))
@@ -1225,6 +1269,8 @@ function cardSettings(data,f){
       result.statement=result.statements[0]
     }
   }
+  if(result.info?.billing!==card.info?.billing||result.info?.payment!==card.info?.payment||
+    result.statement?.date!==card.statement?.date||result.statement?.due!==card.statement?.due)delete result.reminderResolution
   return {...data,reviews,assets:upsert(data.assets,result)}
 }
 function selectedCardReviews(data,f,card,from,candidates){

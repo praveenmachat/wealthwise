@@ -474,6 +474,47 @@ test('dialog focus, EMI, credit card payments and Gmail reconciliation work with
     assert.equal(JSON.stringify(data).includes('Bought 2 DEMO'),false)
   })
 
+  await t.test('resolve an estimate, refresh, reopen from Assets and verify a bill without duplicating the payment',async()=>{
+    const cycleCard={...card,info:{payment:Number(today.slice(-2))}}
+    data=apply({...emptyState(),assets:[bank,cycleCard]},
+      {op:'cardPayment',id:id(),other:id(),card:card.id,from:bank.id,date:today,amount:125})
+    const transactions=structuredClone(data.transactions),before=revision
+    await click('[data-act="refresh"]')
+    await click('nav [data-tab="flow"]')
+    await click('.upcoming .cardReminder')
+    assert.match($('#inside').textContent,/Recorded payments.*125\.00/s)
+    await click('#sheet [data-reason="paid"]')
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(revision,before+1)
+    await click('[data-act="refresh"]')
+    assert.equal($('.upcoming .cardReminder'),null)
+    assert.match($('.cardBalances').textContent,/Reminder resolved/)
+    await click('nav [data-tab="home"]')
+    assert.equal($('.upcoming .cardReminder'),null)
+    await click('nav [data-tab="assets"]')
+    await click('[data-act="cardSettings"]')
+    await click('#sheet [data-act="reviewCardReminder"]')
+    await click('#sheet [data-reason="reopen"]')
+    await click('nav [data-tab="home"]')
+    await click('[data-act="mask"]')
+    await click('.upcoming .cardReminder')
+    assert.doesNotMatch($('#inside').textContent,/125\.00|275\.00/)
+    await click('#sheet [data-act="verifyCardBill"]')
+    const fields=$('#cardSettings').elements
+    assert.equal(fields.track.checked,true)
+    assert.equal(fields.statementDue.value,today)
+    assert.equal(fields.statementAmount.value,'')
+    fields.statementDate.value='2025-01-01'
+    fields.statementDate.onchange()
+    fields.statementAmount.value='180'
+    await submitForm($('#cardSettings'))
+    assert.equal(sheet.open,false,$('#error')?.textContent)
+    assert.equal(cardStatement(data,card,today).remaining,55)
+    assert.deepEqual(data.transactions,transactions)
+    assert.equal($('.upcoming .cardReminder'),null)
+    await click('[data-act="mask"]')
+  })
+
   await t.test('asset category search expands matches and restores the last category per account',async()=>{
     const cash={id:id(),kind:'Cash',name:'Wallet',currency:'AED',value:0}
     data={...emptyState(),assets:[bank,card,cash]}

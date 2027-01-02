@@ -152,6 +152,11 @@ footer .textbtn{font-size:12px}
 .callout{background:#fff2d8;color:#814a15;padding:12px 16px;margin-bottom:16px;border-radius:12px;max-width:100%;overflow-wrap:anywhere}
 button.callout{min-height:44px;justify-content:flex-start;text-align:left;vertical-align:top;line-height:1.45}
 button.callout:hover{background:#ffe9be}
+.cardReminder{display:flex;width:100%;gap:12px}
+.cardReminder span{flex:1;min-width:0}
+.cardReminder small{color:inherit;margin:2px 0 6px}
+.reminderSummary{padding:14px 16px;background:#f1f7f3;border-radius:12px}
+.reminderSummary strong{display:block;font-size:21px;color:var(--ink);margin:2px 0 6px}
 .splash{display:grid;justify-items:center;gap:14px;align-content:center;height:100svh}
 .login{display:grid;grid-template-columns:1fr 1fr;min-height:100svh;background:white}
 .poster{position:relative;overflow:hidden;background:#ecf3e8;min-height:580px;padding:clamp(28px,4vw,64px);display:flex;flex-direction:column;justify-content:space-between}

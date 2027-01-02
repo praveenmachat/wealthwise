@@ -7,7 +7,7 @@ import {principalDue} from './ledger.mjs'
 import {profileEditor,readDetails,duplicateAsset,sipAccounts} from './position-forms.mjs'
 import {profileType,profiles,reverseTrade} from './positions.mjs'
 import {drafts,matchDraft} from './asset-scan.mjs'
-import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiBeforePayment,emiEligible,emiCandidates,emiDuplicateMatches,cardPaymentCandidates,cardPaymentDuplicateMatches,cardPaymentReviewSide,cardStatement,sameDayCardPayments,monthlyDate,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
+import {investmentAsset,sipHint,sipChoices,catalog,defaultMethodId,masterName,installment,emiBalanceMode,emiOutstanding,emiBeforePayment,emiEligible,emiCandidates,emiDuplicateMatches,cardPaymentCandidates,cardPaymentDuplicateMatches,cardPaymentReviewSide,cardStatement,cardReminder,sameDayCardPayments,monthlyDate,balance,kinds,currencies,matchAsset,warningsFor,apply,financeMode,sipDue,isSip,isDeposit,transactionGroups,categoriesFor,findCategory} from './ledger.mjs'
 import {entryAccounts,initialAccount,methodChoices,bindEntry,syncEntryTitle} from './entry.mjs'
 import {budgetDate,esc,agreementBody,options,login,screen,rows,filtered,assetFilter,assetResults,assetChoices,tool,today,shift,money,sipDetails,nextSip,navDetails,depositDetails,emiHistory,emiDetailsBody,loanFields,loanConfirmBalance,emiBookingDefaults} from './views.mjs'
 import {icon} from './icons.mjs'
@@ -279,6 +279,7 @@ async function save(action){
   if(['stockAction','missSip','editInvestment','reverseInvestment'].includes(action.op))return notify(({stockAction:'Share quantity and average cost adjusted.',missSip:'Missed instalment saved. No debit recorded.',editInvestment:'Investment corrected.',reverseInvestment:'Investment reversed.'})[action.op])
   if(action.op==='refund')return notify('Refund saved · spending updated.')
   if(['removeTransfer','removeRefund','removeFinance'].includes(action.op))return notify('Posting reversed · balances updated.')
+  if(action.op==='cardReminder')return notify(action.reason==='reopen'?'Reminder reopened.':'Reminder resolved for this cycle. No payment added.')
   if(action.op==='cardSettings')return notify('Card settings saved.')
   if(['bookBill','unlinkBill','bulkCategory','mergeCategory','matchAlert','restoreAlert','resolveMismatch','limitCategory','paydaySetup'].includes(action.op))return notify(({
     bookBill:'Payment linked and schedule updated.',unlinkBill:'Due date reopened. Transaction retained.',matchAlert:'Alert matched to existing entry.',restoreAlert:'Alert returned to review.',resolveMismatch:'Discrepancy marked resolved.'
@@ -335,8 +336,30 @@ function reviewCardBill(bill){
     ${bill.id?erase('dismiss',bill.id,'Dismiss alert')+btn('Back to alerts','reviews','secondary'):btn('Cancel','close','secondary')}
   </form>`,f=>cardSettingsForm(cards.find(a=>a.id===f.card),bill))
 }
-function cardSettingsForm(a,bill=null){
+function cardReminderForm(a,due){
+  const reminder=cardReminder(s.data,a,today())
+  if(!reminder||reminder.due!==due)throw Error('This estimate has changed. Refresh to see the latest reminder.')
+  const {date,reason,payments}=reminder
+  const fmt=n=>esc(a.currency)+' '+(s.mask?'••••':money(n,a.currency))
+  const choice=(value,label,kind='secondary')=>`<button type="button" class="${kind}" data-act="resolveCardReminder" data-id="${esc(a.id)}" data-date="${esc(date)}" data-due="${esc(due)}" data-reason="${value}">${label}</button>`
+  modal('Card reminder',`<div class="stack">
+    <div><b>${esc(a.name)}</b><small>Estimated payment day ${esc(budgetDate(due))}</small></div>
+    <div class="reminderSummary">
+      <small>Current card balance</small><strong>${fmt(balance(s.data,a))}</strong>
+      <small>This balance may include new purchases. The date comes from your card settings. No billed amount is saved for this cycle.</small>
+    </div>
+    ${payments.length?`<div><b>Recorded payments</b>${payments.map(({incoming,from})=>
+      `<div class="cardPaymentItem"><span>${esc(budgetDate(incoming.date))}<small>${esc(from.name)}</small></span><span>${fmt(incoming.amount)}</span></div>`).join('')}</div>`:
+      '<small>No card payments recorded for this cycle.</small>'}
+    ${reason?`<b>Reminder resolved · ${reason==='paid'?'Already paid':'Nothing due'}</b>${choice('reopen','Reopen reminder')}`:
+      `<small>Check your bank statement first. If the full bill is settled or nothing is due, clear just this reminder. Your transactions and balances stay the same.</small>
+      ${choice('paid','Already paid','primary')}${choice('nothingDue','Nothing due')}`}
+    <button type="button" class="textbtn" data-act="verifyCardBill" data-id="${esc(a.id)}">Enter statement amount</button>
+  </div>`)
+}
+function cardSettingsForm(a,bill=null,verify=false){
   if(a?.kind!=='Credit card')throw Error('Choose a credit card.')
+  const reminder=!bill&&!verify&&cardReminder(s.data,a,today())
   const stmt=bill||a.statement
   const payers=s.data.assets.filter(b=>isPayingAccount(b)&&b.currency===a.currency)
   const cycle=()=>{
@@ -360,7 +383,8 @@ function cardSettingsForm(a,bill=null){
   }
   modal(bill?'Review credit card statement':'Edit credit card',`<form id="cardSettings">
     ${bill?'<small>Verify the card, amount and dates. Saving a statement records no transfer or expense.</small>':''}
-    <b>${esc(a.name)}</b><small>Current outstanding · ${esc(cardMoney(balance(s.data,a),a))}</small>
+    <b>${esc(a.name)}</b><small>Current outstanding · ${s.mask?'••••':esc(cardMoney(balance(s.data,a),a))}</small>
+    ${reminder?`<button type="button" class="secondary" data-act="reviewCardReminder" data-id="${esc(a.id)}" data-due="${esc(reminder.due)}">${reminder.reason?'Review resolved reminder':'Review reminder'} · ${esc(budgetDate(reminder.due))}</button>`:''}
     <div class="pair">${input('billing','Monthly billing date (day)',a.info?.billing??'','type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="e.g. 15"')}${input('payment','Monthly payment date (day)',a.info?.payment??'','type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="e.g. 5"')}</div>
     <small>These dates repeat monthly; a shorter month uses its last day.</small>
     ${select('account','Preferred paying account',[['','Choose when paying'],...payers.map(b=>[b.id,b.name])],a.payingAccount||'')}
@@ -404,6 +428,16 @@ function cardSettingsForm(a,bill=null){
       e[k].disabled=!e.track.checked;e[k].required=e.track.checked&&k!=='statementMinimum'
     }
     if(e.track.checked&&!e.statementDate.value)cycle()
+  }
+  if(verify){
+    const r=cardReminder(s.data,a,today())
+    if(r){
+      e.track.checked=true
+      e.statementDate.value=r.date||''
+      e.statementDue.value=r.due
+      e.statementAmount.value=e.statementMinimum.value=''
+      sameDay()
+    }
   }
   e.track.onchange=toggle
   $('#latestCardCycle').onclick=cycle
@@ -1340,6 +1374,11 @@ async function click(b){
     }
     case 'payCard':cardPaymentForm(key?getAsset(key):null);break
     case 'cardSettings':cardSettingsForm(getAsset(key));break
+    case 'reviewCardReminder':cardReminderForm(getAsset(key),b.dataset.due);break
+    case 'verifyCardBill':cardSettingsForm(getAsset(key),null,true);break
+    case 'resolveCardReminder':
+      await save({op:'cardReminder',id:key,date:b.dataset.date||null,due:b.dataset.due,reason:b.dataset.reason})
+      break
     case 'editCardPayment':cardPaymentForm(null,{editId:key});break
     case 'removeCardPayment':if(confirm('Remove this card repayment? Both the bank debit and card credit will be reversed.'))await save({op:'removeCardPayment',id:key});break
     case 'emi':emiForm(s.data.assets.find(a=>a.id===key));break

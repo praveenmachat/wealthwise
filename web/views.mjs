@@ -4,7 +4,7 @@ import {upcomingPayments,nextSip} from './payday.mjs'
 export {nextSip}
 import {icon as i} from './icons.mjs'
 import {shortcutAction} from './launch.mjs'
-import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit,cardStatement,cardCycle,sameDayCardPayments} from './ledger.mjs'
+import {investmentTotals,masterName,installment,emiBalanceMode,emiOutstanding,emiEligible,emiCandidates,currencies,cashFlowType,financeMode,totals,remaining,balance,sipDue,sipNeedsSetup,isSip,isDeposit,cardStatement,cardEstimate,sameDayCardPayments} from './ledger.mjs'
 
 export const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const options = (list,selected)=>list.map(o=>{
@@ -222,7 +222,7 @@ export function cardAccountDetails(s,a){
   if(a?.kind!=='Credit card')return ''
   const statement=cardStatement(s.data,a,today())
   const fmt=n=>esc(a.currency)+' '+(s.mask?'••••':money(n,a.currency))
-  const cycle=cardCycle(a,today()),limit=a.info?.limit,owed=Math.max(0,balance(s.data,a))
+  const cycle=cardEstimate(a,today()),limit=a.info?.limit,owed=Math.max(0,balance(s.data,a))
   const history=a.statements||(a.statement?[a.statement]:[])
   const sameDay=statement&&sameDayCardPayments(s.data,a,statement.date).length
   const dates=[a.info?.billing&&'Billing day '+a.info.billing,a.info?.payment&&'Payment day '+a.info.payment].filter(Boolean)
@@ -234,7 +234,8 @@ export function cardAccountDetails(s,a){
     ${statement.minimumRemaining>0?`<small>Minimum remaining · ${fmt(statement.minimumRemaining)}</small>`:''}`:'<small>Statement not recorded</small>'}
     ${dates.length?`<small>${esc(dates.join(' · '))}</small>`:''}
     ${limit>0?`<small>Available credit · ${fmt(Math.max(0,limit-owed))} · ${s.mask?'••••':(100*owed/limit).toFixed(1)+'%'} used</small>`:''}
-    ${cycle.date?`<small>${cycle.date<=today()?'Check statement for':'Next billing date'} ${esc(budgetDate(cycle.date))}${cycle.due?' · Estimated payment '+esc(budgetDate(cycle.due)):''}</small>`:''}
+    ${cycle.reason?`<small class="cardStatementStatus">Reminder resolved · ${esc(budgetDate(cycle.due))} · ${cycle.reason==='paid'?'Already paid':'Nothing due'}</small>`:
+      cycle.date?`<small>${cycle.date<=today()?'Check statement for':'Next billing date'} ${esc(budgetDate(cycle.date))}${cycle.due?' · Estimated payment '+esc(budgetDate(cycle.due)):''}</small>`:''}
     ${sameDay?'<small>Payment on billing day · verify timing in Statement settings.</small>':''}
     <div class="cardActions">
       ${a.inactive?'':`<button type="button" class="secondary" data-act="payCard" data-id="${esc(a.id)}">Pay card</button>`}
@@ -662,8 +663,13 @@ function upcomingPanel(s,fmt,preview=false){
     else if(r.kind==='Borrowed')dest='data-act="agreement" data-id="'+esc(r.id)+'"'
     else if(asset){
       if(r.kind==='Card statements'||r.kind==='Cards'){
-        dest='data-act="'+(asset.inactive?'cardSettings':'payCard')+'" data-id="'+esc(r.id)+'"'
-        if(!asset.inactive)info.push('Pay card')
+        if(r.resolvedDue){
+          dest='data-act="reviewCardReminder" data-id="'+esc(r.id)+'" data-due="'+esc(r.resolvedDue)+'"'
+          info.push('Reminder resolved')
+        }else{
+          dest='data-act="'+(asset.inactive?'cardSettings':'payCard')+'" data-id="'+esc(r.id)+'"'
+          if(!asset.inactive)info.push('Pay card')
+        }
       }else if(r.kind==='EMIs'&&asset.emi?.due===r.due&&r.due<=now){
         dest='data-act="emi" data-id="'+esc(r.id)+'"'
         info.push(r.count>1?'Confirm next payment':'Confirm payment')
@@ -688,8 +694,8 @@ function upcomingPanel(s,fmt,preview=false){
     <div class="paymentTotal"><small>Next 30 days${overdue?' + overdue':''}</small>${total==null?'<small>Rates unavailable</small>':'<strong>'+s.currency+' '+fmt(total)+'</strong>'}</div>
     <div class="paymentList">${rows.slice(0,3).map(payment).join('')||'<p>No payments scheduled in the next 30 days.</p>'}</div>
     ${!preview&&more>0?`<details class="paymentMore"><summary>${more} more payment${more===1?'':'s'}</summary>${rows.slice(3).map(payment).join('')}</details>`:''}
-    ${cards.filter(r=>r.estimated&&r.due&&r.due<=schedule.through).map(r=>
-      `<button type="button" class="callout" data-act="cardSettings" data-id="${esc(r.id)}">${i('card')} ${esc(r.name)} · Estimated payment day ${esc(budgetDate(r.due))} · Verify statement ${i('right')}</button>`).join('')}
+    ${cards.filter(r=>r.estimated&&r.due&&r.due<=schedule.through&&(!r.billingDate||r.billingDate<=now)).map(r=>
+      `<button type="button" class="callout cardReminder" data-act="reviewCardReminder" data-id="${esc(r.id)}" data-due="${esc(r.due)}">${i('card')}<span>${esc(r.name)}<small>Estimated date · ${esc(budgetDate(r.due))}</small>Review reminder</span>${i('right')}</button>`).join('')}
     ${!preview&&cards.length?`<details class="cardBalances"><summary>Credit card balances (${cards.length})</summary>
       <small>Unverified balances, other card spending and statements due after 30 days are shown separately. Only recorded statements due within 30 days or overdue enter the scheduled total.</small>
       ${cards.map(payment).join('')}</details>`:''}
